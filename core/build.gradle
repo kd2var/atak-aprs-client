@@ -1,0 +1,21 @@
+plugins {
+    id 'java-library'
+}
+
+version = '0.1.0'
+
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
+sourceSets.test.resources.srcDir '../app/src/main/assets'
