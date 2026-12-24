@@ -35,9 +35,6 @@ final class PluginSession implements AutoCloseable {
     private final Path internetFile;
     private final Path directory;
     final AprsNotifications notifications;
-    private final java.util.concurrent.atomic.AtomicBoolean readingPersonal = new java.util.concurrent.atomic.AtomicBoolean();
-    private final java.util.concurrent.atomic.AtomicBoolean readingGroups = new java.util.concurrent.atomic.AtomicBoolean();
-    private final java.util.concurrent.atomic.AtomicBoolean readingBulletins = new java.util.concurrent.atomic.AtomicBoolean();
     private AprsIsSettings internetSettings = AprsIsSettings.defaults();
     private volatile AprsIsClient internet;
     private boolean internetRequested;
@@ -79,6 +76,9 @@ final class PluginSession implements AutoCloseable {
     private volatile String objectStatus = " ";
     private final Path stationFile;
     private final StationRepository stations;
+    final BeaconLog tx,rx;
+    volatile String beaconDiagnostic="";
+    volatile Runnable markerChanged=()->{};
     private final PacketMonitor monitor = new PacketMonitor(1000);
     private ConnectionSettings settings;
     private RfSettings rfSettings = RfSettings.defaults();
@@ -129,6 +129,8 @@ final class PluginSession implements AutoCloseable {
         rfSettingsFile = directory.resolve("rf-transport.properties");
         stationSettingsFile = directory.resolve("station-display.properties");
         objectSettingsFile = directory.resolve("objects.properties");
+        tx=new BeaconLog(directory.resolve("positions-tx.bin"));
+        rx=new BeaconLog(directory.resolve("positions-rx.bin"));
         beaconSettingsFile = directory.resolve("beacon.properties");
         beacons = new BeaconScheduler(clock, beaconWorker);
         stationFile = directory.resolve("stations.bin");
@@ -151,6 +153,9 @@ final class PluginSession implements AutoCloseable {
             return;
         }
         try {
+            tx.restore();rx.restore();
+        } catch(IOException e){warn("Beacon history unavailable",e);}
+        try {
             stationSettings = StationSettings.load(stationSettingsFile);
         } catch (IOException failure) {
             warn("Station settings could not be restored", failure);
@@ -164,7 +169,7 @@ final class PluginSession implements AutoCloseable {
             warn("Beacon settings could not be restored", failure);
         }
         try {
-            store.restore(stations);
+            store.restore(stations,reception);
             if (java.nio.file.Files.exists(stationFile)) savedRevision = -1;
         } catch (IOException failure) {
             warn("Station cache could not be restored", failure);
@@ -329,7 +334,6 @@ final class PluginSession implements AutoCloseable {
     synchronized String internetStatus() {
         if (!internetRequested) return "Stopped";
         if (internet != null) return internet.state().status();
-        if (!internetRequested) return "Disconnected";
         if (messageRoute() == null) return "Configure the beacon callsign and SSID";
         return "A valid ATAK GPS position or manual center is required";
     }
@@ -450,43 +454,41 @@ final class PluginSession implements AutoCloseable {
     }
 
     void readPersonal(java.util.List<MessageService.Entry> viewed) {
-        markRead(readingPersonal, messageWorker, () -> messages.markRead(viewed), !viewed.isEmpty());
+        markRead(messageWorker, () -> messages.markRead(viewed), !viewed.isEmpty());
     }
 
     void readGroups(java.util.List<BroadcastStore.GroupMessage> viewed) {
-        markRead(readingGroups, broadcastWorker, () -> broadcasts.markGroupsRead(viewed), !viewed.isEmpty());
+        markRead(broadcastWorker, () -> broadcasts.markGroupsRead(viewed), !viewed.isEmpty());
     }
 
     void readBulletins(java.util.List<BroadcastStore.Received> viewed) {
-        markRead(readingBulletins, broadcastWorker, () -> broadcasts.markBulletinsRead(viewed), !viewed.isEmpty());
+        markRead(broadcastWorker, () -> broadcasts.markBulletinsRead(viewed), !viewed.isEmpty());
     }
 
     private interface ReadAction { void run() throws IOException; }
 
-    private void markRead(java.util.concurrent.atomic.AtomicBoolean pending, ScheduledExecutorService worker,
+    private void markRead(ScheduledExecutorService worker,
                           ReadAction action, boolean hasUnread) {
-        if (!active() || !hasUnread || !pending.compareAndSet(false, true)) return;
+        if (!active() || !hasUnread) return;
         try {
             worker.execute(() -> {
                 try {
                     action.run();
                 } catch (IOException failure) {
                     warn("Could not save APRS unread state", failure);
-                } finally {
-                    pending.set(false);
                 }
             });
         } catch (java.util.concurrent.RejectedExecutionException stopped) {
-            pending.set(false);
+            // Session closed.
         }
     }
 
-    synchronized void queueMessage(Address recipient, String body) throws IOException {
+    synchronized MessageService.Entry queueMessage(Address recipient, String body) throws IOException {
         if (!active() || !running) {
             throw new IOException("APRS Client is stopped");
         }
         if(!radioReady()) throw new IOException("Start RF first");
-        messages.queue(beaconSettings.content(), recipient, body);
+        return messages.queue(beaconSettings.content(), recipient, body);
     }
 
     synchronized void retryMessage(MessageService.Entry entry) throws IOException {
@@ -808,6 +810,12 @@ final class PluginSession implements AutoCloseable {
         }
     }
 
+    synchronized void deleteReceived(EntityStore.Entity entity){ entities.forget(entity); }
+
+    CompletableFuture<String> clearGroup(String group){
+        return broadcastAction(()->{broadcasts.deleteGroupHistory(group);return "Local group history deleted";});
+    }
+
     synchronized void deletePublication(PublishedObjects.Publication publication) throws IOException {
         if (objectPending) {
             throw new IllegalStateException("Wait for the current object submission");
@@ -877,19 +885,9 @@ final class PluginSession implements AutoCloseable {
         if (!active() || !running || objectPending) {
             throw new IllegalStateException("Object submission is unavailable or already pending");
         }
-        if (action == ObjectAction.KILL) {
-            objectSchedule.remove(packet.name());
-            try {
-                publishedObjects.stop(packet);
-            } catch (IOException failure) {
-                throw new IllegalStateException("Automatic retransmission stopped, but the kill could not be saved", failure);
-            }
-        }
+        if(action==ObjectAction.KILL && !packet.equals(current.packet()))
+            throw new IllegalStateException("Object changed. Reopen the editor.");
         if (!publicationReady()) {
-            if (action == ObjectAction.KILL) {
-                objectStatus = "Object marked killed locally. No publication transport available. Kill delivery unconfirmed.";
-                return CompletableFuture.completedFuture(objectStatus);
-            }
             throw new IllegalStateException("No publication transport available");
         }
         var frame = reroute(packet);
@@ -933,7 +931,7 @@ final class PluginSession implements AutoCloseable {
         var current = publishedObjects.find(packet.route().source(), packet.name());
         boolean active = current != null && current.active();
         return active() && running && route != null && route.source().equals(packet.route().source())
-                && (action == ObjectAction.KILL ? current != null && !active
+                && (action == ObjectAction.KILL ? current != null
                         : action == ObjectAction.CREATE ? !active : active)
                 && (attempt == null || objectSchedule.revision() == attempt.revision()
                         && objectSettings.automatic() && !objectPending && current != null && current.automatic());
@@ -956,7 +954,7 @@ final class PluginSession implements AutoCloseable {
                         () -> active() && internet == online && mayPublish(packet, action, attempt)),
                 internetRequested, internetWriter, online == null ? () -> {} : online::abortWrite);
         if (!result.submitted()) {
-            return (live ? "" : "Object marked killed locally. ") + result.detail();
+            return (live ? "" : "Kill not submitted. ") + result.detail();
         }
         synchronized (this) {
             var submittedAt = clock.instant();
@@ -973,6 +971,7 @@ final class PluginSession implements AutoCloseable {
             if (attempt != null && (latest == null || !latest.active())) {
                 return "An earlier object frame was already written. " + result.detail();
             }
+            if(!live)objectSchedule.remove(packet.name());
             try {
                 publishedObjects.record(packet, live, submittedAt, action == ObjectAction.TRANSMIT);
             } catch (IOException failure) {
@@ -1002,9 +1001,16 @@ final class PluginSession implements AutoCloseable {
         boolean due=mobile.due(mode,profile,beaconSettings.intervalSeconds(),fix,now,publicationReady());
         if(manual && !valid)throw new IllegalStateException("Fresh GPS position required");
         if(manual && !publicationReady())throw new IllegalStateException("Connect RF or authorize APRS-IS transmission first");
-        if(valid && (manual||due))beacons.sendNow(fix.position(),link());
+        beaconDiagnostic=!publicationReady()?"No active publication link":!valid?"Fresh live GPS required":
+                mode==MobileBeacon.Mode.SMART&&!fix.movingData()?"Speed unavailable":
+                mode==MobileBeacon.Mode.MANUAL?"Manual only":!fix.courseValid()?"Interval only · course unavailable":"Waiting for interval or qualifying turn";
+        if(valid && (manual||due)){
+            String reason=manual?"Manual":mobile.reason(mode,profile,fix,now);
+            beaconDiagnostic=reason;
+            beacons.sendNow(fix.position(),link(reason));
+        }
     }
-    private BeaconScheduler.Link link() {
+    private BeaconScheduler.Link link(String reason) {
         RfTransport connection = client;
         AprsIsClient online = internet;
         boolean transmit = internetSettings.transmit();
@@ -1023,7 +1029,8 @@ final class PluginSession implements AutoCloseable {
                         || online != null && online.authorized();
             }
 
-            @Override public void submit(PositionBeacon frame) throws IOException {
+            @Override public void submit(PositionBeacon original) throws IOException {
+                var frame=original.withMotion(submittedFix.mph(),submittedFix.course());
                 var result = PublicationDispatch.send(connection == null || connection.status() != RfTransport.Status.CONNECTED ? null
                                 : () -> connection.sendRawFrame(frame.frame(), () -> valid() && currentRf(connection)),
                         online == null ? null : () -> online.sendBeacon(frame, () -> valid() && internet == online),
@@ -1038,7 +1045,20 @@ final class PluginSession implements AutoCloseable {
                             + ",TCPIP*:" + frame.information();
                     packetCallback("TX monitor", () -> monitor.submittedBeacon(AprsReceiver.decodeTnc2(submittedAt, line), AprsIsClient.PROTOCOL));
                 }
-                if(result.submitted())mobile.submitted(elapsed.getAsLong(),submittedFix);
+                if(result.submitted()){
+                    mobile.submitted(elapsed.getAsLong(),submittedFix);
+                    packetCallback("Local position",()->{
+                        var event=result.radio()?AprsReceiver.decode(submittedAt,connection.transmitPort(),frame.frame()):
+                                AprsReceiver.decodeTnc2(submittedAt,frame.content().source()+">"+frame.content().destination()+",TCPIP*:"+frame.information());
+                        String via=result.radio()?connection.protocol()+(result.internet()?" + APRS-IS":""):"APRS-IS";
+                        synchronized(PluginSession.this){
+                            tx.add(event,via,reason);
+                            stations.submitted(event);
+                            reception.put(event.source(),"Submitted · "+via);
+                        }
+                        markerChanged.run();
+                    });
+                }
                 outcome = result.detail() + " · delivery unconfirmed";
                 if (!result.submitted()) throw new IOException(result.detail());
             }
@@ -1111,7 +1131,18 @@ final class PluginSession implements AutoCloseable {
     synchronized String receivedVia(Address address){return reception.getOrDefault(address,"Cached");}
     private void acceptPacket(PacketEvent packet, RfFrame frame, boolean fromInternet) {
         var route = messageRoute();
-        if(packet.source()!=null)reception.put(packet.source(),fromInternet ? "APRS-IS" : transportName());
+        String via=fromInternet?"APRS-IS":transportName();
+        if(BeaconLog.position(packet)){
+            monitor.receiveRf(packet,frame,monitor.diagnostics(via),null,route==null?null:route.source());
+            if(route!=null && route.source().equals(packet.source()))return;
+            var change=stations.accept(packet);
+            if(change==StationRepository.Update.CREATED||change==StationRepository.Update.UPDATED){
+                rx.add(packet,via,"Position");
+                reception.put(packet.source(),via);
+            }
+            return;
+        }
+        if(packet.source()!=null && (route==null||!route.source().equals(packet.source())))reception.put(packet.source(),via);
         String decision = receiveBroadcast(packet, frame, route);
         entities.accept(packet);
         if (decision == null && packet.type() == PacketEvent.Type.MESSAGE) {
@@ -1122,8 +1153,8 @@ final class PluginSession implements AutoCloseable {
                 warn("APRS message could not be saved", failure);
             }
         }
-        monitor.receiveRf(packet, frame, receiveDiagnostics, decision, route == null ? null : route.source());
-        stations.accept(packet);
+        monitor.receiveRf(packet, frame, monitor.diagnostics(via), decision, route == null ? null : route.source());
+        if(route==null||!route.source().equals(packet.source()))stations.accept(packet);
     }
 
     synchronized ConnectionSettings settings() { return settings; }
@@ -1204,6 +1235,16 @@ final class PluginSession implements AutoCloseable {
         return clock.instant();
     }
 
+    synchronized int indicator(){
+        if(client!=null)return switch(client.status()){
+            case CONNECTED -> 2;
+            case CONNECTING -> 1;
+            default -> 0;
+        };
+        if(manualRf)return 1;
+        return internetStatus().startsWith("Connected")?2:internetStatus().startsWith("Connecting")?1:0;
+    }
+
     synchronized String status() {
         String connection = client == null ? "Stopped" : switch (client.status()) {
             case CONNECTING -> "Connecting";
@@ -1222,6 +1263,7 @@ final class PluginSession implements AutoCloseable {
     // saveLock from a session-locked callback or hold the session across these writes.
     void persist() {
         synchronized (saveLock) {
+            try{tx.save();rx.save();}catch(IOException e){warn("Beacon history save failed",e);}
             EntityStore.PendingSave pending;
             synchronized (this) {
                 pending = entities.pendingSave();
@@ -1249,7 +1291,9 @@ final class PluginSession implements AutoCloseable {
                 revision = stations.revision();
             }
             try {
-                store.save(snapshot);
+                java.util.Map<Address,String> via;
+                synchronized(this){via=new java.util.HashMap<>(reception);}
+                store.save(snapshot,via);
                 savedRevision = revision;
             } catch (IOException failure) {
                 warn("Station cache could not be saved", failure);

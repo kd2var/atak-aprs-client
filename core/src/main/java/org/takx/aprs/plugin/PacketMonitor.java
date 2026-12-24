@@ -17,6 +17,12 @@ final class PacketMonitor {
     private final int capacity;
     private final ArrayDeque<PacketEvent> events = new ArrayDeque<>();
     private long revision;
+    volatile boolean ax25,kiss,bluetooth,tcp,agw;
+    boolean diagnostics(String via){
+        if(via.contains("AGW"))return agw;
+        if(via.equals("APRS-IS"))return false;
+        return kiss || via.contains("TCP")&&tcp || via.contains("Bluetooth")&&bluetooth;
+    }
 
     PacketMonitor(int capacity) {
         if (capacity < 1) {
@@ -121,7 +127,17 @@ final class PacketMonitor {
                     + "\nSymbol: " + point.symbol().wireTable() + point.symbol().code()
                     + "\nCoordinates: " + point.latitude() + ", " + point.longitude();
         }
-        return classification(event) + "\n" + raw(event) + (event.radioPort() == -1 ? "\nTNC2 hex: " : "\nAX.25 hex: ") + event.rawHex()
+        if(BeaconLog.position(event)){
+            var p=report.position();
+            object="\nPosition  "+p.latitude()+", "+p.longitude()+" · "+p.symbol().wireTable()+p.symbol().code()
+                    +(p.courseDegrees()==null?"":"\nCourse  "+p.courseDegrees()+"°")
+                    +(p.speedKnots()==null?"":"\nSpeed  "+p.speedKnots()+" kt")
+                    +(event.comment()==null?"":"\n"+event.comment());
+        }else if(event.message()!=null){
+            var message=event.message();
+            object="\n"+message.type()+" to "+message.recipient()+(message.number()==null?"":" #"+message.number());
+        }
+        return classification(event) + "\n" + raw(event) + (ax25 && event.radioPort()!=-1?"\nAX.25 hex: "+event.rawHex():"")
                 + "\nTransport: " + protocol(event) + (event.radioPort() == -1 ? "" : "\nRadio port: " + event.radioPort()) + "\nTime: " + ("TX".equals(direction(event)) ? LocalTimeDisplay.readable(event.receivedAt())
                         : LocalTimeDisplay.format(event.receivedAt()))
                 + object + "\n" + error(event)

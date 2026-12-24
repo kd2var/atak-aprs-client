@@ -1,4 +1,5 @@
 package org.takx.aprs.plugin;
+import org.takx.aprs.receive.AprsReceiver;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -76,6 +77,19 @@ public class PacketRuntimeTest {
                     sent = Ax25Decoder.decode(AgwpeFrame.read(peer.getInputStream()).ax25Bytes());
                 assertEquals("N1OWN-15", sent.source().toString());
                 assertTrue(sent.informationText().startsWith("!"));
+                await(()->session.tx.count()==1);
+                assertEquals("Manual",session.tx.latest().reason());
+                assertEquals(1,session.rx.count());
+                assertEquals(2,session.snapshots().size());
+                assertEquals(Integer.valueOf(40),session.findStation(sent.source()).motion().courseDegrees());
+                int beforeEcho=monitor.snapshot().size();
+                var echo=AprsReceiver.decodeTnc2(clock.instant(),"N1OWN-15>APZTKX,TCPIP*:"+sent.informationText());
+                assertTrue(BeaconLog.position(echo));
+                session.receive(2,echo);
+                assertTrue(monitor.snapshot().size()>beforeEcho);
+                assertEquals(1,session.rx.count());
+                session.monitor().clear();assertEquals(1,session.tx.count());
+                session.tx.delete(null);assertEquals(1,session.rx.count());assertEquals(2,session.snapshots().size());
                 session.disconnectRf();
             }
         }

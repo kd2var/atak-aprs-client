@@ -12,6 +12,7 @@ import com.atakmap.lang.Objects;
 public class AprsConnectorHandler extends
         ContactConnectorManager.ContactConnectorHandler {
 
+    java.util.function.Consumer<String> opened=uid->{};
     private static final String TAG = "AprsConnectorHandler";
 
     @Override
@@ -45,7 +46,7 @@ public class AprsConnectorHandler extends
         if (contactUID!=null && contactUID.startsWith(ChatRoute.PREFIX) && feature == ContactConnectorManager.ConnectorFeature.NotificationCount) {
             Contact c = Contacts.getInstance().getContactByUuid(contactUID);
             if (c != null) {
-                return c.getExtras().getInt("unreadMessageCount", 0);
+                return c.getExtras().getInt("unreadMessageCount",0);
             }
         }
 
@@ -72,30 +73,10 @@ public class AprsConnectorHandler extends
                     || list instanceof GroupContact
                     && !((GroupContact) list).getUnmodifiable();
 
-            try {
-                if (list != null) {
-                    list.getExtras().putInt("unreadMessageCount", 0);
-                }
-
-                android.content.Intent markRead =
-                        new android.content.Intent("com.atakmap.chat.markmessageread");
-
-                markRead.putExtra("conversationId", contactUID);
-
-                com.atakmap.android.ipc.AtakBroadcast.getInstance()
-                        .sendBroadcast(markRead);
-
-                Contacts.getInstance().updateTotalUnreadCount();
-
-                Log.d(TAG, "Cleared APRS unread count for " + contactUID);
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to clear APRS unread count for " + contactUID, e);
-            }
-
             ChatManagerMapComponent.getInstance()
                     .openConversation(contactUID, editable);
 
-            Contacts.getInstance().updateTotalUnreadCount();
+            opened.accept(contactUID);
 
             return true;
         }

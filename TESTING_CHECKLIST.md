@@ -1,5 +1,110 @@
 # Stage 2 testing tracker
 
+## Corrective candidate · 2026-12-23 · current results
+
+These results supersede all older checkpoints. D2 operator results apply only
+to D2. No live transmission, public IS session or new hardware test in this cycle.
+
+| Check | Status | Observation |
+|---|---|---|
+| D2 operator retest | PASS | Discovery, loading, coexistence, Tools, stopped startup, AGWPE receive and beacon, personal GeoChat both ways, UV-Pro SPP, Graywolf localhost, groups and bulletins at protocol level |
+| D2 mobile comparison | PASS | Preliminary speed and corner comparison within seconds after tuning. Extended drive still due |
+| Final offline build and desktop | PASS | 120/120 in 21 suites, no skips or errors. build/candidate.log and core XML |
+| Final Android 12 ART | PASS | 122/122, 155 initialized classes, 36 inline regex literals, isolated loopback and temporary files, build/candidate-art.log |
+| Instrumentation | NOT TESTED | No instrumentation suite run. ART shell and direct ATAK interaction reported separately |
+| Android API 26 DEX screen and SDK lint | PASS | Zero flagged references. NewApi, InlinedApi, WrongThread, MissingPermission, InvalidPackage, DefaultLocale and SimpleDateFormat clean. Metrics settings read-only warning |
+| Gradle lintCivDebug | BLOCKED | Uncached com.android.tools.lint lint-gradle 31.13.0 offline. No download |
+| Signing, install, installed hash | PASS | Debug v2 certificate matches prior host-compatible build. Pixel adb install -r, package and hash verified |
+| Standalone discovery, loading, coexistence | PASS | Required manual Load in Plugins after replacement. Both Loaded in final-plugins.png |
+| Tools and management artwork | PASS | Tower present in both, black on dark background in management with low contrast. Same manifest and toolbar resource |
+| Installer UI, pinned icon, portrait and tablet | NOT TESTED | ADB bypasses installer UI. Toolbar left unchanged |
+| Stopped Controls, Stations, station popup, radial info and envelope | PASS | Five cached stations, native path and time display, both actions exercised on existing station in ATAK. Envelope opened correct APRS conversation without sending |
+| Initial marker type | FAIL | First corrective APK rendered white spot dots with b-m-p-s-m despite custom icons |
+| Final marker type | PASS | Custom type with explicit post-add icon. Real station symbols in map and picker |
+| APRS widget red and tap | PASS | Accepted location retained. Opened Controls from map. Yellow/green transitions and coexistence on tablet NOT TESTED |
+| Stop RF dialog and Back | PASS | Opened while already stopped. Active cancellation and disconnect NOT TESTED in ATAK |
+| Controls and history views | PASS | Opened monitor, TX/RX, received, published, groups, bulletins, notification and diagnostic settings. Empty logs where applicable |
+| Preference upgrade | PASS | SMART, Classic, 5/60, D2 slope 24 now 240, angle 10 and 15 s. Saved stale 120 and retention 1440 minutes visible. Group and bulletin preferences enabled on this phone, all new diagnostics off |
+| All preferences and records byte comparison | NOT TESTED | No access to host private data used. Existing records sampled. No application data cleared |
+| Point dropper | PASS | Three APRS entries and one APRS Client Symbols. Log confirmed 188 on load and reload. Actual drop and remote decode NOT TESTED |
+| Plugin unload and reload | PASS | Markers and widget disappeared and returned, contact handler removal/addition logged. No duplicate widget seen |
+| Unread | PASS | First corrective APK opened existing GeoChat and combined plugin count changed 1 to 0. No fresh incoming message tested on final build |
+| New messages, native badges, group routing and notifications | NOT TESTED | Requires controlled traffic, check manual steps below |
+| Own marker and kill in live ATAK | NOT TESTED | Submission, echo, failure, cancellation and entity persistence checked on ART. No synthetic host data created |
+| Direct TCP KISS, APRS-IS and physical radio retests | NOT TESTED | Private loopback and fake endpoints only |
+| BLE, USB serial, extended Graywolf/DigiRig | DEFERRED | Missing equipment or direct cable. Service denial is not hardware validation |
+| Physical API 26, external GPS, rotation, high traffic, sleep and power loss | NOT TESTED | See procedure below |
+
+| Full ATAK restart after enabling | PASS | PID 10380 automatic load 16:17:00. Five stations, zero unread, slope 240 again, intervals 15/2 min, SMART and Classic retained. Both stopped. No observed plugin crash, linkage or ICU error |
+
+### Ordered operator retest
+
+Use an isolated installation/profile for destructive tests. Save the current
+settings first. Begin with safe local test endpoints and automatic transmissions
+disabled. Never use public IS or key a radio without authorization. Check both
+capture streams after each operation, including repeats and ACKs.
+
+1. Verify package checksum, load and compare both plugins. Confirm stopped states,
+   red APRS tap, Tools, pinned and installer icons, landscape and portrait. On
+   tablet later check coexistence above/below the position box without overlap.
+2. AGWPE — connect a private server, check yellow then green, malformed then
+   valid RX, manual position and independent capture. Cancel Stop, try Back,
+   then confirm Stop. Force loss, pending-connect Stop and power-off. Require
+   no reconnect, no scheduled RF writes, no repeated alert.
+3. Direct TCP KISS — use a private endpoint and selected channel. Check escapes,
+   wrong port filtering, RX and submission, reconnect by explicit Start only.
+   Verify both links keep working across tab switches and pane close.
+4. Bluetooth Classic — paired UV-Pro, verify permission denial and recovery,
+   simultaneous independent receive, disconnect and shutdown. Compare actual
+   independent RF reception with voice squelch on/off. Preserve VR-N7500 pairing.
+5. Graywolf — open externally, verify modem-backed localhost 127.0.0.1 port 8001,
+   channel and background operation. Check TCP, audio, USB and RF independently.
+   Extended mobile work DEFERRED pending direct USB-C cable. Isolate adapter,
+   power, port, RF and Android detach causes. BLE and USB serial DEFERRED.
+6. APRS-IS — use a private simulator, verify radius, fallback, receive-only
+   rejection and verified opt-in local beacons/objects. Stop RF while IS remains
+   connected. Force RF loss while IS works and require red until RF Stop.
+   Inject cross-link duplicates. Require no bridging or IS settlement of RF ACKs.
+7. Beaconing — record voice prefix, symbol and encoded coordinates. Test manual,
+   fixed 0.5 min, stopped/lost state, stale and unverified GPS and recovery.
+   Check separate own marker and counters update once per success, never on
+   failed writes or movement alone. Test echoes, independent log deletion,
+   retention and restart. Compare actual capture to decoded station details.
+8. Mobile SmartBeaconing — compare APRSdroid timing at rest, 5, intermediate
+   and 60 mph, repeated turns, wraparound, GPS loss, external NMEA and screen
+   off. Use a passenger or stationary replay to a disconnected sink. No device
+   GPS injection. Record true course, speed, trigger and independent receipt.
+9. GeoChat — a beacon alone creates no contact. Use envelope and Info then
+   GeoChat, send and receive, test ACK/REJ/reply-ACK, incorrect sender/number,
+   duplicate, retries, cancellation and timeout. Check native and plugin counts
+   with pane open, closed, another tool, chat already visible and after restart.
+   Ordinary TAK, mixed and APRSImport chats must produce zero APRS writes.
+   Delete host and plugin copies separately. Test peer access after expiration.
+10. Groups — delete one default and add a custom subscription. Restart. Check
+    per-group GeoChat, sender prefix, read state, muted group, duplicate
+    suppression and ANSRVR join/leave. Check RF-only and no automatic ACK.
+11. Bulletins — verify ID, source, content, time, changing text, expiry, repeats,
+    Stop, local deletion and clear. For all three categories repeat the four
+    visibility cases in step 9 with alerts enabled and disabled. No startup flood.
+12. Symbols — verify one complete Client palette, original sets untouched and
+    stable count after RX. Create disposable test points only in isolated data.
+    Check primary, alternate, numeric and letter overlay, both verified import
+    formats, unknown/manual choice, final preview and independent decoder.
+13. Objects — create, edit, repeat and publish now. Capture name bytes, owner,
+    timestamp and live flag. Fail kill offline and on write, expect still active.
+    Submit kill and check underscore, schedule cancellation, peer removal and
+    restart. Delete locally on either side and verify no TX. Reject foreign kill.
+14. Persistence — test station stale/list/map flags and expiration separately.
+    Retain conversations. Delete each history independently and restart twice.
+    Exercise monitor filters, pause, copy, clear, diagnostics and heavy activity.
+    Unload and reload during pending work. Verify one widget and handler, no
+    crashes, stale callbacks or duplicate transmissions.
+
+---
+
+## Historical tracker through D2
+
+
 ## Resume here · 2026-12-23 · Stage 2
 
 **D2 is installed on the development Pixel 3a** running Android 12 and ATAK CIV

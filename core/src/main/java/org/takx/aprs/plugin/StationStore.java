@@ -26,7 +26,7 @@ import org.takx.aprs.station.StationRepository.TrackPoint;
 /** Versioned snapshot of station state, independent of host project persistence. */
 final class StationStore {
     private static final int MAGIC = 0x41505253;
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static final int MAX_STATIONS = 100_000;
     private static final int MAX_TRACK = 10_000;
     private final Path file;
@@ -36,6 +36,11 @@ final class StationStore {
     }
 
     int restore(StationRepository repository) throws IOException {
+        return restore(repository,new java.util.HashMap<>());
+    }
+
+    int restore(StationRepository repository,java.util.Map<Ax25Decoder.Address,String> via) throws IOException {
+        var attribution=new java.util.HashMap<Ax25Decoder.Address,String>();
         if (Files.notExists(file)) {
             return 0;
         }
@@ -50,7 +55,9 @@ final class StationStore {
             }
             int count = count(in, MAX_STATIONS);
             for (int index = 0; index < count; index++) {
-                stations.add(readStation(in, version));
+                var station=readStation(in,version);
+                stations.add(station);
+                if(version>=3)attribution.put(station.address(),in.readUTF());
             }
             if (in.read() != -1) {
                 throw new IOException("Trailing bytes in station snapshot");
@@ -59,6 +66,7 @@ final class StationStore {
             throw new IOException("Invalid APRS station snapshot", invalid);
         }
         repository.restore(stations);
+        via.putAll(attribution);
         return repository.snapshots(true).size();
     }
 
@@ -67,6 +75,10 @@ final class StationStore {
     }
 
     void save(List<Station> stations) throws IOException {
+        save(stations,java.util.Map.of());
+    }
+
+    void save(List<Station> stations,java.util.Map<Ax25Decoder.Address,String> via) throws IOException {
         if (stations.size() > MAX_STATIONS) {
             throw new IOException("Station snapshot exceeds capacity");
         }
@@ -77,6 +89,7 @@ final class StationStore {
             out.writeInt(stations.size());
             for (Station station : stations) {
                 writeStation(out, station);
+                out.writeUTF(via.getOrDefault(station.address(),"Cached"));
             }
             out.flush();
         });

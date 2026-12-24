@@ -109,7 +109,15 @@ public final class StationRepository {
         expireAfter = config.expireAfter();
     }
 
+    public synchronized Update submitted(PacketEvent event) {
+        return accept(event,true);
+    }
+
     public synchronized Update accept(PacketEvent event) {
+        return accept(event,false);
+    }
+
+    private Update accept(PacketEvent event,boolean submitted) {
         if (event.frame() == null || (event.error() != null
                 && event.error().reason() == PacketDecodeException.Reason.MALFORMED)) {
             return Update.IGNORED;
@@ -135,12 +143,15 @@ public final class StationRepository {
         entry.lastHeard = received;
         entry.path = event.path();
         entry.reception = new Reception(event.destination(), event.type(), received);
-        if (duplicate(entry, event)) {
+        if (duplicate(entry, event) && !submitted) {
             return Update.DUPLICATE;
         }
 
         AprsDecoder.Report report = event.report();
         if (report == null || report.kind() == AprsDecoder.Kind.STATION) {
+            if(submitted){
+                entry.course=null;entry.speed=null;entry.altitude=null;entry.comment=null;
+            }
             if (event.comment() != null) {
                 entry.comment = event.comment();
             }

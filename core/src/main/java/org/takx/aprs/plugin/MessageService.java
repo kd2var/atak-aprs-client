@@ -30,7 +30,7 @@ final class MessageService {
     private static final int CONVERSATION_FORMAT = 0x41504d03;
     private static final int FORMAT = 0x41504d04;
     private static final int MAX_DELETED = 20_000;
-    private static final int LIMIT = 5_000;
+    private static final int LIMIT = Integer.MAX_VALUE;
     private static final Duration EXPIRY = Duration.ofHours(1);
     private static final Duration DUPLICATE_WINDOW = Duration.ofHours(2);
     private static final Duration ACK_SPACING = Duration.ofSeconds(30);
@@ -195,7 +195,7 @@ final class MessageService {
 
     List<Entry> history() { return history; }
 
-    synchronized void queue(Content route, Address to, String text) throws IOException {
+    synchronized Entry queue(Content route, Address to, String text) throws IOException {
         if (route.source().equals(to)) {
             throw new IllegalArgumentException("Enter a different APRS destination");
         }
@@ -203,7 +203,9 @@ final class MessageService {
         String number = Integer.toString(nextId);
         AprsMessage.encodeText(route, to, text, number);
         var now = clock.instant();
-        append(new Entry(true, route.source(), to, text, number, now, Status.QUEUED, 0, now), nextId);
+        var entry=new Entry(true,route.source(),to,text,number,now,Status.QUEUED,0,now);
+        append(entry,nextId);
+        return entry;
     }
 
     synchronized void cancelSession() throws IOException {
@@ -470,16 +472,6 @@ final class MessageService {
 
     private void append(Entry entry, int lastId, int retainedIndex) throws IOException {
         var entries = new ArrayList<>(history);
-        if (entries.size() >= LIMIT) {
-            int index = 0;
-            while (index < entries.size() && (pending(entries.get(index)) || index == retainedIndex)) {
-                index++;
-            }
-            if (index == entries.size()) {
-                throw new IOException("APRS message history is full of pending entries");
-            }
-            entries.remove(index);
-        }
         entries.add(entry);
         save(entries, lastId, retry);
     }

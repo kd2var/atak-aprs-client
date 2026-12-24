@@ -33,6 +33,67 @@ public class AtakClient implements IPlugin {
     volatile PluginSession session;
     AprsGeoChatBridge chat;
     StationMap markers;
+    MapControls controls;
+    static final String BULLETINS="kd2var.aprsclient.bulletins";
+    static final int NOTICE=570124;
+
+    String key(MessageService.Entry entry){return entry.sender()+"/"+entry.recipient()+"/"+entry.number()+"/"+entry.time().toEpochMilli();}
+    void read(String uid){
+        if(!ready||!chat.owns(uid))return;
+        String name=uid.substring(ChatRoute.PREFIX.length());
+        var contact=com.atakmap.android.contact.Contacts.getInstance().getContactByUuid(uid);
+        if(contact!=null&&contact.getUnreadCount()!=0){
+            contact.setUnreadCount(0);
+            com.atakmap.android.contact.Contacts.getInstance().updateTotalUnreadCount();
+        }
+        if(name.startsWith(ChatRoute.GROUP)){
+            String group=name.substring(ChatRoute.GROUP.length());
+            session.readGroups(session.broadcasts().history().stream().filter(e->e.unread()&&group.equals(e.group())).collect(java.util.stream.Collectors.toList()));
+        }else session.readPersonal(session.messages().history().stream().filter(e->e.unread()&&name.equals(e.peer().toString())).collect(java.util.stream.Collectors.toList()));
+    }
+    String visibleChat(){
+        if(context instanceof androidx.fragment.app.FragmentActivity activity && activity.hasWindowFocus())
+            return visibleChat(activity.getSupportFragmentManager());
+        return null;
+    }
+    String visibleChat(androidx.fragment.app.FragmentManager fm){
+        for(var frag:fm.getFragments()){
+            if(!frag.isAdded()||!frag.isVisible()||!frag.isResumed())continue;
+            if(frag instanceof com.atakmap.android.chat.ConversationFragment conversation)
+                return conversation.getTargetUID();
+            String nested=visibleChat(frag.getChildFragmentManager());
+            if(nested!=null)return nested;
+        }
+        return null;
+    }
+    void incoming(AprsNotifications.Alert alert){
+        boolean personal=alert.category()==AprsNotifications.Category.PERSONAL;
+        if(personal){
+            var settings=session.beaconSettings();
+            if(settings.callsign().isEmpty()||!settings.content().source().toString().equals(alert.address()))return;
+        }
+        boolean notify=prefs.getBoolean(alert.category().name(),personal);
+        if(alert.category()==AprsNotifications.Category.BULLETIN){
+            if(!notify)return;
+            var manager=context.getSystemService(android.app.NotificationManager.class);
+            manager.createNotificationChannel(new android.app.NotificationChannel(BULLETINS,"APRS bulletins",android.app.NotificationManager.IMPORTANCE_DEFAULT));
+            manager.notify(BULLETINS,NOTICE,new android.app.Notification.Builder(context,BULLETINS)
+                    .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(alert.address()+" · "+alert.sender())
+                    .setContentText(alert.text()).setOnlyAlertOnce(true).setAutoCancel(true).build());
+            return;
+        }
+        String target=personal?alert.sender():ChatRoute.GROUP+alert.address();
+        String uid=ChatRoute.PREFIX+target;
+        boolean visible=uid.equals(visibleChat());
+        chat.receiveAprsMessage(target,personal?alert.text():alert.sender()+" · "+alert.text(),notify,visible);
+        if(visible)read(uid);
+    }
+    void diagnostics(){
+        var m=session.monitor();
+        m.ax25=prefs.getBoolean("ax25",false);m.kiss=prefs.getBoolean("kiss",false);
+        m.tcp=prefs.getBoolean("tcp",false);m.bluetooth=prefs.getBoolean("bt",false);m.agw=prefs.getBoolean("agw",false);
+        session.tx.limit(prefs.getInt("positions",200));session.rx.limit(prefs.getInt("positions",200));
+    }
     ClientPane ui;
     Pane pane;
     volatile SmartBeaconing smart=SmartBeaconing.DEFAULT;
@@ -55,7 +116,18 @@ public class AtakClient implements IPlugin {
             if(sender!=null&&(map.getSelfMarker()==null||!sender.equals(map.getSelfMarker().getUID())))return;
             if(id!=null&&sentIds.contains(id))return;
             if(sentIds.size()>512)sentIds.remove(sentIds.iterator().next());
-            try{session.queueMessage(ChatRoute.resolve(intent.getAction(),uid,uid),text);if(id!=null)sentIds.add(id);}
+            try{
+                String name=uid.substring(ChatRoute.PREFIX.length());
+                if(name.startsWith(ChatRoute.GROUP)){
+                    String group=name.substring(ChatRoute.GROUP.length());
+                    if(!Boolean.TRUE.equals(session.broadcasts().groups().get(group)))throw new IllegalStateException("Group is not subscribed");
+                    session.sendGroup(group,text).whenComplete((v,e)->notice(e==null?v:e.getMessage()));
+                }else{
+                    var entry=session.queueMessage(ChatRoute.resolve(intent.getAction(),uid,uid),text);
+                    if(id!=null)prefs.edit().putString(key(entry),id).apply();
+                }
+                if(id!=null)sentIds.add(id);
+            }
             catch(Exception e){notice(e.getMessage());}
         }
     };
@@ -75,14 +147,13 @@ public class AtakClient implements IPlugin {
         markers=new StationMap(map,plugin);
         session=new PluginSession(new java.io.File(context.getFilesDir(),"kd2var-aprs-client").toPath(),Clock.systemUTC());
         var current=session;
+        var stationMap=markers;
         current.elapsed=SystemClock::elapsedRealtime;
         current.devices=(profile,receiver)->new DeviceKiss(context,profile,prefs.getString(profile.mode().name(),""),
                 prefs.getInt("baud",9600),receiver);
         current.notifications.listener=a->main.post(()->PluginSession.packetCallback("APRS notification", ()->{
             if(!loaded||session!=current)return;
-            if(a.category()==AprsNotifications.Category.PERSONAL)
-                chat.receiveAprsMessage(a.sender(),a.address(),a.text());
-            else if(prefs.getBoolean(a.category().name(),true))notice(a.address()+" · "+a.sender()+"  "+a.text());
+            incoming(a);
         }));
         var filter=new AtakBroadcast.DocumentedIntentFilter();
         filter.addAction(ChatRoute.ACTION,"APRS Client GeoChat reply");
@@ -90,17 +161,28 @@ public class AtakClient implements IPlugin {
         CotMapComponent.getInstance().getContactConnectorMgr().addContactHandler(connector);
         map.getMapEventDispatcher().addMapEventListener(MapEvent.ITEM_CLICK,selection);
         host.addToolbarItem(toolbar);
-        work=Executors.newSingleThreadScheduledExecutor();
+        connector.opened=this::read;
+        try{controls=new MapControls(this);}
+        catch(RuntimeException failure){android.util.Log.w("APRSClient","Map controls unavailable",failure);}
+        current.markerChanged=()->main.post(()->{
+            if(ready&&session==current)PluginSession.packetCallback("Position marker",()->markers.update(current,current.snapshots()));
+        });
+        work=Executors.newScheduledThreadPool(2);
         work.execute(()->{
             try{
                 java.nio.file.Files.createDirectories(current.uiFile("settings").getParent());
                 current.start();
                 if(!loaded||session!=current)return;
                 mode=MobileBeacon.Mode.valueOf(prefs.getString("mode","MANUAL"));
+                diagnostics();
+                double slope=SmartBeaconing.migratedSlope(prefs.contains("slopeMph")?Double.valueOf(prefs.getString("slopeMph","240")):null,
+                        prefs.contains("slope")?prefs.getFloat("slope",26):null);
+                if(!prefs.contains("slopeMph"))prefs.edit().putString("slopeMph",Double.toString(slope)).apply();
                 smart=new SmartBeaconing(prefs.getFloat("slow",5),prefs.getFloat("fast",60),
-                    prefs.getInt("slowSec",1800),prefs.getInt("fastSec",120),prefs.getFloat("angle",28),
-                    prefs.getFloat("slope",26),prefs.getInt("turn",30));
+                    prefs.getInt("slowSec",900),prefs.getInt("fastSec",120),prefs.getFloat("angle",10),
+                    slope,prefs.getInt("turn",15));
                 ready=true;
+                try{stationMap.register();}catch(Exception e){android.util.Log.w("APRSClient","Symbol registration failed",e);}
             }catch(Exception e){notice("APRS startup failed · "+e.getMessage());}
         });
         work.scheduleWithFixedDelay(()->{
@@ -114,6 +196,8 @@ public class AtakClient implements IPlugin {
                 main.post(()->{
                     if(!ready||session!=current)return;
                     try{
+                        if(controls!=null)controls.refresh();
+                        if(current.unreadMessages()>0)read(visibleChat());
                         markers.update(current,stations);
                         if(ui!=null&&host.isPaneVisible(pane))ui.refresh();
                     }catch(RuntimeException e){android.util.Log.w("APRSClient","Refresh failed",e);}
@@ -125,7 +209,7 @@ public class AtakClient implements IPlugin {
         var s=session;
         String previous=gps.provider;
         var fix=gps.read(context);
-        if(!previous.equals(gps.provider))s.navigate(null,mode,smart,false);
+        if(!Objects.equals(previous,gps.provider))s.navigate(null,mode,smart,false);
         s.navigate(fix,mode,smart,manual);
     }
     void notice(String text){
@@ -135,18 +219,24 @@ public class AtakClient implements IPlugin {
         var peer=AprsMessage.stationAddress(call);
         var person=chat.getOrCreateAprsContact(peer.toString());
         session.messages().openConversation(peer);
-        session.readPersonal(session.messages().history().stream().filter(e->e.peer().equals(peer)).collect(java.util.stream.Collectors.toList()));
+        openContact(person);
+    }
+    void openContact(com.atakmap.android.contact.IndividualContact person){
         connector.handleContact(AprsChatConnector.PLUGIN_CONNECTOR.getConnectionType(),person.getUid(),ChatRoute.ACTION);
     }
     void show(){
         if(!ready){notice("Loading APRS history");return;}
+        paneUi();
+        if(!host.isPaneVisible(pane))host.showPane(pane,null);
+        ui.refresh();
+    }
+    ClientPane paneUi(){
         if(ui==null){
             ui=new ClientPane(this);
             pane=new PaneBuilder(ui.root).setMetaValue(Pane.RELATIVE_LOCATION,Pane.Location.Default)
                 .setMetaValue(Pane.PREFERRED_WIDTH_RATIO,0.5D).setMetaValue(Pane.PREFERRED_HEIGHT_RATIO,0.5D).build();
         }
-        if(!host.isPaneVisible(pane))host.showPane(pane,null);
-        ui.refresh();
+        return ui;
     }
     public void onStop(){
         if(!loaded)return;
@@ -160,6 +250,8 @@ public class AtakClient implements IPlugin {
         if(ui!=null)ui.close();
         if(pane!=null&&host.isPaneVisible(pane))host.closePane(pane);
         host.removeToolbarItem(toolbar);
+        if(controls!=null){controls.close();controls=null;}
+        context.getSystemService(android.app.NotificationManager.class).cancel(BULLETINS,NOTICE);
         chat.close();markers.removeMissing(Collections.emptyMap());
         ui=null;pane=null;
     }

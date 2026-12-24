@@ -64,6 +64,10 @@ final class EntityStore {
         expire();
     }
 
+    void forget(Entity entity) {
+        if(entries.remove(entity.key(),entity)){revision++;dirty=true;}
+    }
+
     void forgetObject(Address source, String name) {
         revision++;
         dirty |= entries.remove(new Key(AprsDecoder.Kind.OBJECT, name, source)) != null;

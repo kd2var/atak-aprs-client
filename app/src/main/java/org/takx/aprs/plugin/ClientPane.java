@@ -28,7 +28,9 @@ final class ClientPane {
     final PluginSession s;
     final Context ctx;
     final SharedPreferences prefs;
-    final ScrollView root;
+    final LinearLayout root;
+    final ViewFlipper pages;
+    Button controlsTab,stationsTab;
     final LinearLayout body,stations;
     final TextView rf,net,beacon,counts;
     final Set<AlertDialog> dialogs=new HashSet<>();
@@ -93,30 +95,71 @@ final class ClientPane {
     void info(String title,String text){var f=new Form(title);label(f.box,text);f.show();}
     ClientPane(AtakClient owner){
         a=owner;s=a.session;ctx=a.context;prefs=a.prefs;
-        root=new ScrollView(ctx);body=column();root.addView(body);
-        var title=label(body,"APRS CLIENT");title.setTextSize(20);title.setTextColor(Color.rgb(102,212,244));
+        root=new LinearLayout(ctx);root.setOrientation(LinearLayout.VERTICAL);
+        var tabs=row(root);
+        controlsTab=button(tabs,"Controls",()->page(0));
+        stationsTab=button(tabs,"Stations",()->page(1));
+        pages=new ViewFlipper(ctx);root.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
+        body=column();stations=column();
+        for(var box:new LinearLayout[]{body,stations}){
+            var scroll=new ScrollView(ctx);scroll.addView(box);pages.addView(scroll);
+        }
+        controlsTab.setEnabled(false);
         rf=label(body,"");var r=row(body);
-        button(r,"Start RF",this::startRf);button(r,"Stop",s::disconnectRf);button(r,"Configure",this::configureRf);
+        button(r,"Start RF",this::startRf);button(r,"Stop RF",()->confirm("Stop RF?","Are you sure you want to disconnect APRS RF?","Stop RF",s::disconnectRf));button(r,"Configure",this::configureRf);
         net=label(body,"");r=row(body);
         button(r,"Start IS",s::connectInternet);button(r,"Stop",s::disconnectInternet);button(r,"Configure",this::internet);
         beacon=label(body,"");r=row(body);
         button(r,"Send Beacon Now",()->a.navigate(true));button(r,"Beacon settings",this::beacons);
-        button(body,"Publish Selected Point as APRS Object",this::publishSelected);
-        r=row(body);button(r,"Objects",this::objects);button(r,"Messages",this::messages);button(r,"Groups",this::groups);
+        r=row(body);button(r,"TX history",()->history(s.tx,"Submitted"));button(r,"RX history",()->history(s.rx,"Received"));
+        r=row(body);button(r,"My Published Objects",this::objects);button(r,"Received objects",this::received);
+        r=row(body);button(r,"Messages",this::messages);button(r,"Groups",this::groups);
         r=row(body);button(r,"Bulletins",this::bulletins);button(r,"Packets",this::monitor);button(r,"Settings",this::settings);
         counts=label(body,"");
-        stations=column();body.addView(stations);
+
         refresh();
+    }
+    void page(int index){
+        pages.setDisplayedChild(index);
+        controlsTab.setEnabled(index!=0);stationsTab.setEnabled(index!=1);
+        refresh();
+    }
+    void confirm(String title,String message,String action,Action work){
+        var d=new AlertDialog.Builder(ctx).setTitle(title).setMessage(message).setNegativeButton("Cancel",null)
+                .setPositiveButton(action,(dialog,id)->run(()->{work.run();refresh();})).create();
+        track(d);d.getButton(-2).requestFocus();
+    }
+    void track(AlertDialog d){
+        dialogs.add(d);d.setOnDismissListener(v->dialogs.remove(d));d.show();
+    }
+    void history(BeaconLog log,String heading){
+        var f=new Form(heading+" position beacons");
+        label(f.box,"Total "+log.count()+" · clearing history preserves counts and stations");
+        button(f.box,"Clear history",()->confirm("Clear "+heading.toLowerCase(Locale.ROOT)+" history?",
+                "Only this beacon history will be removed.","Clear",()->{log.delete(null);a.work.execute(s::persist);f.dialog.dismiss();}));
+        label(f.box,"Tap a packet to remove it");
+        for(var row:log.snapshot()){
+            var line=label(f.box,when(row.time())+" · "+row.via()+" · "+row.reason()+"\n"+row.packet());
+            line.setOnClickListener(v->confirm("Delete beacon entry?",row.packet(),"Delete",()->{
+                log.delete(row);a.work.execute(s::persist);line.setVisibility(View.GONE);
+            }));
+        }
+        f.show();
     }
     List<StationSettings.Row> previous;
     int limit=60;
     void refresh(){
         rf.setText("RF · "+s.transportName()+" · "+s.status());
         net.setText("APRS-IS · "+s.internetStatus());
-        beacon.setText(a.mode+" · "+a.gps.status+"\n"+s.beaconState().message());
+        var tx=s.tx.latest();var rx=s.rx.latest();
+        beacon.setText(a.mode+" · "+a.gps.status+"\n"+s.beaconState().message()+
+                "\nTX "+s.tx.count()+" · "+(tx==null?"—":when(tx.time())+" · "+tx.reason()+" · RF unconfirmed")+
+                "\nRX "+s.rx.count()+" · "+(rx==null?"—":when(rx.time())+" · "+rx.call())+
+                (prefs.getBoolean("triggers",false)?"\n"+s.beaconDiagnostic:""));
         var list=s.stationSettings().rows(s.snapshots(),s.currentFix==null?null:s.currentFix.position());
         counts.setText(list.size()+" stations · "+s.unreadMessages()+" unread messages · "+s.unreadBulletins()+" bulletins");
-        if(list.equals(previous))return;
+        stationsTab.setText("Stations ("+list.size()+")");
+        if(pages.getDisplayedChild()!=1||list.equals(previous))return;
         previous=list;stations.removeAllViews();
         int count=0;
         for(var entry:list){
@@ -130,20 +173,38 @@ final class ClientPane {
         }
     }
     void station(Station st){
-        var f=new Form("APRS Info · "+st.address());var pos=st.position();
+        var pos=st.position();
+        var text=new StringBuilder();
+        var dialog=new AlertDialog.Builder(ctx).setTitle("APRS · "+st.address()).setNegativeButton("Close",null);
         if(pos!=null){
-            label(f.box,pos.latitude()+", "+pos.longitude()+"\n"+st.motion()+"\nPosition · "+when(st.lastPositionAt()));
-            button(f.box,"Center on map",()->a.map.getMapController().panTo(new GeoPoint(pos.latitude(),pos.longitude()),true));
+            try{dialog.setIcon(new android.graphics.drawable.BitmapDrawable(ctx.getResources(),a.markers.bitmap(pos.symbol())));}
+            catch(Exception ignored){}
+            text.append(String.format(Locale.ROOT,"%.5f, %.5f   %s%n",pos.latitude(),pos.longitude(),code(pos.symbol())));
+            var m=st.motion();
+            if(m.speedKnots()!=null)text.append("Speed  ").append(s.stationSettings().units().formatSpeed(m.speedKnots())).append('\n');
+            if(m.courseDegrees()!=null)text.append("Course  ").append(m.courseDegrees()).append("°\n");
+            if(m.altitudeMetres()!=null)text.append("Altitude  ").append(Math.round(m.altitudeMetres())).append(" m\n");
+            dialog.setNeutralButton("Center",(d,i)->a.map.getMapController().panTo(new GeoPoint(pos.latitude(),pos.longitude()),true));
         }
-        button(f.box,"Message via APRS GeoChat",()->a.openChat(st.address().toString()));
         String voice=VoiceFrequency.read(st.comment());
-        label(f.box,"Heard "+when(st.lastHeard())+" · "+s.receivedVia(st.address())+"\nFirst "+when(st.firstHeard())+
-                "\n"+Objects.toString(st.comment(),"")+(voice.isEmpty()?"":"\nVoice · "+voice+" MHz")+"\nPath · "+st.path());
-        if(!st.weather().isEmpty())label(f.box,"Weather · "+st.weather());
-        if(st.micE()!=null)label(f.box,"Mic-E · "+st.micE()+" "+st.micETelemetry());
-        label(f.box,"History");
-        for(var p:st.history())label(f.box,when(p.receivedAt())+"  "+p.information());
-        f.show();
+        if(st.comment()!=null&&!st.comment().isEmpty())text.append(st.comment()).append('\n');
+        if(!voice.isEmpty())text.append("Voice  ").append(voice).append(" MHz\n");
+        text.append("\nHeard  ").append(when(st.lastHeard())).append(" · ").append(s.receivedVia(st.address()))
+                .append("\nFirst  ").append(when(st.firstHeard()));
+        if(!st.path().isEmpty())text.append("\nPath  ").append(st.path().stream().map(p->p.address()+(p.repeated()?"*":"")).collect(java.util.stream.Collectors.joining(",")));
+        st.weather().forEach((k,v)->text.append('\n').append(k.name().replace('_',' ')).append("  ").append(v));
+        if(st.micE()!=null){
+            text.append("\nMic-E  ").append(st.micE().message().name().replace('_',' '));
+            if(!st.micETelemetry().isEmpty())text.append("\nTelemetry  ").append(st.micETelemetry().stream().map(Object::toString).collect(java.util.stream.Collectors.joining(", ")));
+        }
+        if(!st.track().isEmpty())text.append("\n\nPositions");
+        for(var pt:st.track())text.append(String.format(Locale.ROOT,"%n%s  %.5f, %.5f",when(pt.receivedAt()),pt.position().latitude(),pt.position().longitude()));
+        if(!st.history().isEmpty())text.append("\n\nPacket history");
+        for(var p:st.history())text.append('\n').append(when(p.receivedAt())).append("  ").append(PacketMonitor.displayText(p.information()));
+        dialog.setMessage(text).setPositiveButton("GeoChat",(d,i)->{
+            d.dismiss();a.main.post(()->run(()->a.openChat(st.address().toString())));
+        });
+        track(dialog.create());
     }
     void settings(){
         var f=new Form("Display and notifications");var o=s.stationSettings();
@@ -151,15 +212,25 @@ final class ClientPane {
         var units=f.pick("Units",StationSettings.Units.values(),o.units());
         var stale=f.input("Stale after minutes",o.staleMinutes());var retention=f.input("Retain minutes",o.retentionMinutes());
         var hide=f.check("Hide stale map markers",o.hideStaleMap());var show=f.check("Include stale stations in list",o.showStaleList());
-        label(f.box,"Personal messages use ATAK GeoChat alerts.");
-        var group=f.check("Group alerts",prefs.getBoolean("GROUP",true));var bln=f.check("Bulletin alerts",prefs.getBoolean("BULLETIN",true));
+        var positions=f.input("Beacon entries per direction · 1–2000",prefs.getInt("positions",200));
+        var personal=f.check("Personal GeoChat alerts",prefs.getBoolean("PERSONAL",true));
+        var group=f.check("Group alerts",prefs.getBoolean("GROUP",false));var bln=f.check("Bulletin alerts",prefs.getBoolean("BULLETIN",false));
+        label(f.box,"Diagnostics · packet details");
+        String[] keys={"ax25","kiss","bt","tcp","agw","triggers"};
+        String[] labels={"AX.25 hex","Raw KISS","Bluetooth KISS","TCP KISS","AGWPE","Beacon decisions"};
+        var flags=new ArrayList<CheckBox>();
+        for(int i=0;i<keys.length;i++)flags.add(f.check(labels[i],prefs.getBoolean(keys[i],false)));
         var retry=f.input("RF retry limit",s.messages().retry().limit());var delay=f.input("Retry seconds",s.messages().retry().seconds());
         f.show("Save",()->{
             var next=new StationSettings(number(stale),number(retention),hide.isChecked(),show.isChecked(),
                     (StationSettings.Sort)sort.getSelectedItem(),(StationSettings.Units)units.getSelectedItem());
+            int keep=number(positions);
+            if(keep<1||keep>2000)throw new IllegalArgumentException("Keep 1–2000 entries");
             s.messages().configure(new MessageService.Retry(number(retry),number(delay)));
             s.configureStations(next);
-            prefs.edit().putBoolean("GROUP",group.isChecked()).putBoolean("BULLETIN",bln.isChecked()).apply();
+            var edit=prefs.edit().putInt("positions",keep).putBoolean("PERSONAL",personal.isChecked());
+            for(int i=0;i<keys.length;i++)edit.putBoolean(keys[i],flags.get(i).isChecked());
+            edit.putBoolean("GROUP",group.isChecked()).putBoolean("BULLETIN",bln.isChecked()).apply();a.diagnostics();
         });
     }
 
@@ -221,7 +292,7 @@ final class ClientPane {
             int speed=number(baud);
             var profile=new RfSettings(type,val(host),number(port),number(channel),false,false,5,5000);
             var ag=new ConnectionSettings(val(host),number(port),false,false,5);
-            s.disconnectRf();s.configureRf(profile,ag,true);
+            s.configureRf(profile,ag,false);
             prefs.edit().putString("BLUETOOTH_KISS",val(classic)).putString("BLE",val(ble)).putString("USB",val(usb)).putInt("baud",speed).apply();
         });
     }
@@ -233,12 +304,15 @@ final class ClientPane {
         ScanCallback cb=new ScanCallback(){
             public void onScanResult(int type,ScanResult result){
                 var dev=result.getDevice();
-                if(!found.add(dev.getAddress())||!picker.dialog.isShowing())return;
-                String name;
-                try { name=dev.getName(); }
+                String name,address;
+                try {
+                    address=dev.getAddress();
+                    if(!found.add(address)||!picker.dialog.isShowing())return;
+                    name=dev.getName();
+                }
                 catch(SecurityException denied){picker.dialog.dismiss();a.notice("Bluetooth permission denied");return;}
-                button(picker.box,name+" "+dev.getAddress(),()->{
-                    field.setText(dev.getAddress());mode.setSelection(3);picker.dialog.dismiss();
+                button(picker.box,name+" "+address,()->{
+                    field.setText(address);mode.setSelection(3);picker.dialog.dismiss();
                 });
             }
             public void onScanFailed(int code){a.notice("BLE scan failed · "+code);}
@@ -296,18 +370,22 @@ final class ClientPane {
         var mhz=f.input("Monitored voice MHz · optional",prefs.getString("voice",""));
         var comment=f.input("Comment · 43 characters including frequency",prefs.getString("comment",b.comment()));
         var mode=f.pick("Beacon mode",MobileBeacon.Mode.values(),a.mode);
-        var fixed=f.input("Fixed interval · seconds",b.intervalSeconds());
+        var fixed=f.input("Fixed interval · minutes",b.intervalSeconds()/60d);
         label(f.box,"SmartBeaconing");
         var slow=f.input("Slow mph",profile.slow());var fast=f.input("Fast mph",profile.fast());
-        var slowSec=f.input("Slow interval · seconds",profile.slowSeconds());var fastSec=f.input("Fast interval · seconds",profile.fastSeconds());
-        var angle=f.input("Minimum turn · degrees",profile.minTurn());var slope=f.input("Turn slope ×10",profile.slope());
+        var slowSec=f.input("Slow interval · minutes",profile.slowSeconds()/60d);var fastSec=f.input("Fast interval · minutes",profile.fastSeconds()/60d);
+        var angle=f.input("Minimum turn · degrees",profile.minTurn());var slope=f.input("Turn slope · degree-mph",profile.slope());
         var turn=f.input("Minimum turn time · seconds",profile.minTurnSeconds());
+        button(f.box,"Reset SmartBeaconing defaults",()->{
+            slow.setText("5");fast.setText("60");slowSec.setText("15");fastSec.setText("2");
+            turn.setText("15");angle.setText("10");slope.setText("240");
+        });
         f.show("Save",()->{
-            var settings=new SmartBeaconing(decimal(slow),decimal(fast),number(slowSec),number(fastSec),decimal(angle),decimal(slope),number(turn));
+            var settings=new SmartBeaconing(decimal(slow),decimal(fast),SmartBeaconing.seconds(decimal(slowSec)),SmartBeaconing.seconds(decimal(fastSec)),decimal(angle),decimal(slope),number(turn));
             var nextMode=(MobileBeacon.Mode)mode.getSelectedItem();
             var picked=symbol(sym.getText().toString());
             String original=comment.getText().toString();
-            var next=new BeaconSettings(val(call),number(ssid),nextMode!=MobileBeacon.Mode.MANUAL,number(fixed),
+            var next=new BeaconSettings(val(call),number(ssid),nextMode!=MobileBeacon.Mode.MANUAL,SmartBeaconing.seconds(decimal(fixed)),
                     picked.table(),picked.code(),picked.overlay(),VoiceFrequency.encode(val(mhz),original),val(dest),val(path));
             if(!next.callsign().equals(b.callsign())||next.ssid()!=b.ssid()){
                 s.disconnectRf();s.disconnectInternet();
@@ -316,20 +394,34 @@ final class ClientPane {
             prefs.edit().putString("mode",nextMode.name()).putString("voice",val(mhz)).putString("comment",original)
                 .putFloat("slow",(float)settings.slow()).putFloat("fast",(float)settings.fast())
                 .putInt("slowSec",settings.slowSeconds()).putInt("fastSec",settings.fastSeconds())
-                .putFloat("angle",(float)settings.minTurn()).putFloat("slope",(float)settings.slope())
+                .putFloat("angle",(float)settings.minTurn()).putString("slopeMph",Double.toString(settings.slope()))
                 .putInt("turn",settings.minTurnSeconds()).apply();
         });
     }
     void messages(){
         var f=new Form("APRS GeoChat and delivery");
         var peer=f.input("APRS callsign with SSID","");
-        button(f.box,"Open APRS GeoChat",()->a.openChat(val(peer)));
+        button(f.box,"Open APRS GeoChat",()->{f.dialog.dismiss();a.openChat(val(peer));});
         button(f.box,"Services and ANSRVR",this::services);
-        for(var address:s.messages().conversations())button(f.box,"Chat · "+address,()->a.openChat(address.toString()));
+        label(f.box,"APRS ACK confirms protocol delivery only. Deletions here affect the plugin copy only.");
+        for(var address:s.messages().conversations()){
+            var line=row(f.box);
+            button(line,"Chat · "+address,()->{f.dialog.dismiss();a.openChat(address.toString());});
+            button(line,"Delete local",()->confirm("Delete APRS history with "+address+"?",
+                    "GeoChat keeps its separate copy. Pending retries will stop.","Delete",()->{
+                for(var entry:s.messages().history())if(address.equals(entry.peer()))prefs.edit().remove(a.key(entry)).apply();
+                s.messages().deleteConversation(address);f.dialog.dismiss();
+            }));
+        }
         var history=s.messages().history();
         for(int i=history.size()-1;i>=0;i--){
-            var e=history.get(i);if(!e.outgoing())continue;
-            label(f.box,when(e.time())+" · "+ChatRoute.delivery(e)+"\nAttempts "+e.attempts());
+            var e=history.get(i);
+            String id=prefs.getString(a.key(e),"");
+            var line=label(f.box,when(e.time())+" · "+ChatRoute.delivery(e)+(e.number()==null?"":" · #"+e.number())+
+                    (e.outgoing()?"\nAttempts "+e.attempts():"")+(id.isEmpty()?"":" · GeoChat "+id));
+            line.setOnClickListener(v->confirm("Delete plugin copy?",e.text(),"Delete",()->{
+                s.messages().delete(e);prefs.edit().remove(a.key(e)).apply();f.dialog.dismiss();
+            }));
             if(e.canCancel())button(f.box,"Cancel retries",()->{s.messages().cancel(e);f.dialog.dismiss();messages();});
             if(e.canRetry())button(f.box,"Retry over RF",()->{s.retryMessage(e);f.dialog.dismiss();});
         }
@@ -352,15 +444,26 @@ final class ClientPane {
         button(f.box,"Add group",()->{result(s.groupSettings(null,val(name),true));f.dialog.dismiss();});
         for(var e:s.broadcasts().groups().entrySet()){
             String group=e.getKey();
-            button(f.box,group+(e.getValue()?"":" · muted"),()->{
+            long unread=s.broadcasts().history().stream().filter(m->m.unread()&&group.equals(m.group())).count();
+            button(f.box,group+(unread>0?" ("+unread+")":"")+(e.getValue()?"":" · muted"),()->{
                 var g=new Form(group+" · RF group");
                 var history=s.broadcasts().history().stream().filter(m->group.equals(m.group())).collect(java.util.stream.Collectors.toList());
+                if(e.getValue())button(g.box,"Open group GeoChat",()->{
+                    g.dialog.dismiss();f.dialog.dismiss();
+                    a.openContact(a.chat.getOrCreateAprsContact(ChatRoute.GROUP+group));
+                });
+                button(g.box,"Clear local history",()->confirm("Clear "+group+" history?","GeoChat keeps its separate copy.","Clear",()->{
+                    result(s.clearGroup(group));g.dialog.dismiss();
+                }));
                 for(var m:history)label(g.box,when(m.time())+" · "+m.sender()+"\n"+m.text());
                 var body=g.input("Group message","");
                 button(g.box,"Send over RF",()->{result(s.sendGroup(group,val(body)));g.dialog.dismiss();});
                 button(g.box,e.getValue()?"Mute group":"Subscribe",()->{result(s.groupSettings(group,group,!e.getValue()));g.dialog.dismiss();f.dialog.dismiss();});
-                button(g.box,"Delete group",()->{result(s.groupSettings(group,null,false));g.dialog.dismiss();f.dialog.dismiss();});
-                g.show();s.readGroups(history);
+                button(g.box,"Delete group",()->confirm("Unsubscribe from "+group+"?",
+                        "Local message history is retained.","Unsubscribe",()->{
+                    result(s.groupSettings(group,null,false));g.dialog.dismiss();f.dialog.dismiss();
+                }));
+                g.show();s.readGroups(history);a.read(ChatRoute.PREFIX+ChatRoute.GROUP+group);
             });
         }
         button(f.box,"ANSRVR and services",this::services);
@@ -368,36 +471,84 @@ final class ClientPane {
     }
     void bulletins(){
         var f=new Form("APRS bulletins");var snap=s.broadcasts();
+        button(f.box,"My Bulletins",()->{
+            var mine=new Form("My Bulletins");
+            myBulletins(mine);
+            mine.show();
+        });
+        button(f.box,"Received Bulletins",()->{
+            var received=new Form("Received Bulletins");
+            receivedBulletins(received);
+            received.show();
+            ctx.getSystemService(android.app.NotificationManager.class).cancel(AtakClient.BULLETINS,AtakClient.NOTICE);
+        });
         var days=f.input("Retention · days",snap.retention());var groups=f.input("Named groups",String.join(",",snap.bulletinGroups()));
         button(f.box,"Save bulletin preferences",()->result(s.bulletinSettings(number(days),val(groups))));
-        button(f.box,"Compose bulletin",()->editBulletin(null,null));
-        for(var e:snap.outgoing().entrySet()){
+        f.show();
+    }
+    void bulletinResult(CompletableFuture<String> operation,Form list,Runnable redraw){
+        operation.whenComplete((message,error)->a.main.post(()->{
+            if(!a.ready||s!=a.session)return;
+            a.notice(error==null?message:error.getMessage());
+            if(error==null&&list.dialog.isShowing())redraw.run();
+        }));
+    }
+    void myBulletins(Form f){
+        f.box.removeAllViews();
+        button(f.box,"New Bulletin",()->editBulletin(f,null,null));
+        var saved=s.broadcasts().outgoing();
+        if(saved.isEmpty())label(f.box,"No saved bulletins");
+        for(var e:saved.entrySet()){
             String id=e.getKey();var out=e.getValue();
-            button(f.box,out.bulletin().addressee()+" · "+out.bulletin().text()+(s.activeBulletins().contains(id)?" · repeating":""),()->{
+            boolean repeating=s.activeBulletins().contains(id);
+            button(f.box,out.bulletin().addressee()+" · "+out.bulletin().text()+(repeating?" · repeating":""),()->{
                 var actions=new Form(out.bulletin().addressee());
-                label(actions.box,out.status()+" · "+out.minutes()+" min");
-                button(actions.box,"Edit",()->editBulletin(id,out));
-                for(var act:PluginSession.BulletinAction.values())button(actions.box,act+" · RF",()->{
-                    result(s.manageBulletin(id,act));actions.dialog.dismiss();f.dialog.dismiss();
-                });
+                label(actions.box,out.bulletin().text()+"\n"+out.status()+" · "+out.minutes()+" min");
+                button(actions.box,"Edit",()->{actions.dialog.dismiss();editBulletin(f,id,out);});
+                for(var act:PluginSession.BulletinAction.values()){
+                    if(act==PluginSession.BulletinAction.START&&repeating||act==PluginSession.BulletinAction.STOP&&!repeating)continue;
+                    String title=switch(act){
+                        case SEND -> "Send over RF";
+                        case START -> "Start repeating over RF";
+                        case STOP -> "Stop repeating";
+                        case REMOVE -> "Delete";
+                    };
+                    button(actions.box,title,()->{
+                        if(act==PluginSession.BulletinAction.SEND&&!s.radioReady()){
+                            a.notice("RF is disconnected. Start RF before sending a bulletin.");
+                            return;
+                        }
+                        bulletinResult(s.manageBulletin(id,act),f,()->myBulletins(f));
+                        actions.dialog.dismiss();
+                    });
+                }
                 actions.show();
             });
         }
-        for(var entry:snap.received()){
-            label(f.box,when(entry.recent())+" · "+entry.key().sender()+" · "+entry.bulletin().addressee()+"\n"+entry.bulletin().text());
-            button(f.box,"Remove received bulletin",()->result(s.deleteBulletins(Set.of(entry.key()))));
-        }
-        f.show();s.readBulletins(snap.received());
     }
-    void editBulletin(String key,BroadcastStore.Outgoing out){
-        var f=new Form("Save bulletin");var v=out==null?null:out.bulletin();
+    void receivedBulletins(Form f){
+        f.box.removeAllViews();
+        var entries=s.broadcasts().received();
+        if(entries.isEmpty()){label(f.box,"No received bulletins");return;}
+        button(f.box,"Clear received bulletins",()->confirm("Clear received bulletins?","Outgoing bulletins are unchanged.","Clear",()->{
+            var keys=entries.stream().map(BroadcastStore.Received::key).collect(java.util.stream.Collectors.toSet());
+            bulletinResult(s.deleteBulletins(keys),f,()->receivedBulletins(f));
+        }));
+        for(var entry:entries){
+            label(f.box,(entry.unread()?"New · ":"")+when(entry.recent())+" · "+entry.key().sender()+" · "+entry.bulletin().addressee()+"\n"+entry.bulletin().text());
+            button(f.box,"Delete",()->bulletinResult(s.deleteBulletins(Set.of(entry.key())),f,()->receivedBulletins(f)));
+        }
+        s.readBulletins(entries);
+    }
+    void editBulletin(Form list,String key,BroadcastStore.Outgoing out){
+        var f=new Form(out==null?"New Bulletin":"Edit Bulletin");var v=out==null?null:out.bulletin();
         var kind=f.pick("Kind",AprsBroadcast.Kind.values(),v==null?AprsBroadcast.Kind.GENERAL:v.kind());
         var id=f.input("ID · digit or announcement letter",v==null?"0":v.id());
         var group=f.input("Group for named bulletins",v==null?"":v.group());
         var text=f.input("Text",v==null?"":v.text());
         var rate=f.input("Repeat interval · minutes",out==null?20:out.minutes());
-        f.show("Save",()->result(s.saveBulletin(key,new AprsBroadcast.Bulletin((AprsBroadcast.Kind)kind.getSelectedItem(),
-            val(id),val(group),val(text)),number(rate),false)));
+        f.show("Save",()->bulletinResult(s.saveBulletin(key,new AprsBroadcast.Bulletin((AprsBroadcast.Kind)kind.getSelectedItem(),
+            val(id),val(group),val(text)),number(rate),false),list,()->myBulletins(list)));
     }
     void publishSelected(){
         var item=MapMenuReceiver.getCurrentItem();
@@ -405,78 +556,133 @@ final class ClientPane {
         if(!(item instanceof PointMapItem p)||p.getPoint()==null||item.getUID().startsWith("kd2var.aprsclient."))
             throw new IllegalArgumentException("Select an ordinary ATAK point first");
         var pos=p.getPoint();
-        objectEditor(null,p.getTitle(),new Coordinates(pos.getLatitude(),pos.getLongitude()));
+        String path=item.getMetaString(com.atakmap.android.icons.UserIcon.IconsetPath,"");
+        objectEditor(null,p.getTitle(),new Coordinates(pos.getLatitude(),pos.getLongitude()),SymbolPath.parse(path));
     }
     void objects(){
-        var f=new Form("APRS objects and items");
+        var f=new Form("My Published Objects");
         button(f.box,"Publish Selected Point as APRS Object",this::publishSelected);
-        button(f.box,"New object from coordinates",()->objectEditor(null,"",null));
+        button(f.box,"New object from coordinates",()->objectEditor(null,"",null,null));
         var o=s.objectSettings();var auto=f.check("Allow scheduled publications",o.automatic());
         var interval=f.input("Default repeat · minutes",o.intervalMinutes());var hide=f.check("Hide published on map",o.hideLocal());
         button(f.box,"Save object settings",()->s.configureObjects(new ObjectSettings(auto.isChecked(),number(interval),hide.isChecked())));
         label(f.box,"Published by current APRS identity");
-        for(var pub:s.publishedObjects())button(f.box,pub.toString(),()->{
+        for(var pub:s.publishedObjects())button(f.box,pub.packet().name()+" · "+(pub.active()?"Active":"Kill submitted"),()->{
             var edit=new Form(pub.packet().name());
+            var obj=pub.packet();
+            label(edit.box,obj.route().source()+" · "+obj.position().latitude()+", "+obj.position().longitude()+" · "+code(obj.route().symbol())+" "+obj.route().comment());
             label(edit.box,"Submitted "+when(pub.submittedAt())+" · Next "+when(s.nextObjectTransmission(pub)));
             if(pub.active()){
-                button(edit.box,"Edit and publish",()->objectEditor(pub,pub.packet().name(),pub.packet().position()));
+                button(edit.box,"Edit and publish",()->objectEditor(pub,pub.packet().name(),pub.packet().position(),pub.packet().route().symbol()));
                 button(edit.box,"Publish now",()->confirmObject(pub.packet(),PluginSession.ObjectAction.TRANSMIT));
                 var minutes=edit.input("Repeat minutes",pub.intervalMinutes()==null?o.intervalMinutes():pub.intervalMinutes());
                 var enabled=edit.check("Repeat this object",pub.automatic());
                 button(edit.box,"Save schedule",()->{s.setObjectInterval(pub,number(minutes));s.setObjectAutomatic(pub,enabled.isChecked());edit.dialog.dismiss();});
-                button(edit.box,"Kill object",()->confirmObject(pub.packet(),PluginSession.ObjectAction.KILL));
+                button(edit.box,"Kill object",()->{edit.dialog.dismiss();f.dialog.dismiss();confirmObject(pub.packet(),PluginSession.ObjectAction.KILL);});
             }else{
                 button(edit.box,"Resend kill",()->confirmObject(pub.packet(),PluginSession.ObjectAction.KILL));
-                button(edit.box,"Delete local record",()->{s.deletePublication(pub);edit.dialog.dismiss();});
             }
+            button(edit.box,"Delete local record",()->confirm("Delete locally?",
+                    "No kill will be sent. Remote clients may continue to show this object.","Delete",()->{
+                s.deletePublication(pub);edit.dialog.dismiss();f.dialog.dismiss();
+            }));
             edit.show();
         });
-        label(f.box,"Received objects and items");
+        f.show();
+    }
+    void received(){
+        var f=new Form("Received objects and items");
         for(var entity:s.entities())button(f.box,entity.key().kind()+" · "+entity.key().name()+" · "+entity.source()+
                 (entity.alive()?s.staleEntity(entity)?" · stale":"":" · killed"),()->{
             var view=new Form("APRS Info · "+entity.key().name());
             label(view.box,when(entity.packet().receivedAt())+"\n"+entity.packet().information());
             var p=entity.report().position();
             if(p!=null)button(view.box,"Center on map",()->a.map.getMapController().panTo(new GeoPoint(p.latitude(),p.longitude()),true));
+            button(view.box,"Remove locally",()->{
+                s.deleteReceived(entity);a.markers.update(s,s.snapshots());a.work.execute(s::persist);view.dialog.dismiss();f.dialog.dismiss();
+            });
             view.show();
         });
         f.show();
     }
-    void objectEditor(PublishedObjects.Publication pub,String title,Coordinates pos){
+    void objectEditor(PublishedObjects.Publication pub,String title,Coordinates pos,Symbol initial){
         var f=new Form("APRS object");
         var name=f.input("Object name · 1–9 characters",title);name.setEnabled(pub==null);
         var lat=f.input("Latitude",pos==null?"":pos.latitude());var lon=f.input("Longitude",pos==null?"":pos.longitude());
-        var sym=f.input("APRS symbol",pub==null?"/>":code(pub.packet().route().symbol()));symbols(f,sym);
+        var sym=f.input(initial==null?"Choose an APRS symbol before publishing":"APRS symbol",initial==null?"":code(initial));symbols(f,sym);
+        button(f.box,"Overlay · alternate symbols",()->{
+            var chosen=symbol(val(sym));
+            if(chosen.table()!='\\')throw new IllegalArgumentException("Select an alternate symbol first");
+            var overlay=new Form("Overlay");
+            var value=overlay.input("A–Z or 0–9 · blank removes overlay",chosen.overlay());
+            overlay.show("Apply",()->{
+                String v=val(value).toUpperCase(Locale.ROOT);
+                if(!v.matches("[A-Z0-9]?"))throw new IllegalArgumentException("Use one letter or digit");
+                sym.setText((v.isEmpty()?"\\":v)+chosen.code());
+            });
+        });
         var text=f.input("Comment",pub==null?"":pub.packet().route().comment());
         f.show("Review",()->confirmObject(s.objectPacket(val(name),new Coordinates(decimal(lat),decimal(lon)),symbol(sym.getText().toString()),val(text)),
                 pub==null?PluginSession.ObjectAction.CREATE:PluginSession.ObjectAction.UPDATE));
     }
     void confirmObject(ObjectPacket packet,PluginSession.ObjectAction action){
         var f=new Form(action+" · "+packet.name());
-        label(f.box,packet.route().source()+" · "+packet.position()+"\n"+code(packet.route().symbol())+" "+packet.route().comment()+
+        var preview=new ImageView(ctx);
+        try{preview.setImageBitmap(a.markers.bitmap(packet.route().symbol()));}
+        catch(Exception unavailable){throw new IllegalArgumentException("Symbol preview unavailable");}
+        f.box.addView(preview,dp(48),dp(48));
+        label(f.box,packet.route().source()+" · "+packet.position().latitude()+", "+packet.position().longitude()+"\n"+code(packet.route().symbol())+" "+packet.route().comment()+
                 "\nRF · "+s.status()+"\nAPRS-IS · "+s.internetStatus()+"\nOnly active publication links will be used.");
-        f.show("Confirm "+action,()->result(s.submitObject(packet,action)));
+        f.show("Confirm "+action,()->s.submitObject(packet,action).whenComplete((v,e)->{
+            a.notice(e==null?v:e.getMessage());
+            a.main.post(()->{if(a.ready&&s==a.session)a.markers.update(s,s.snapshots());});
+        }));
     }
     void monitor(){
         var f=new Form("Raw APRS packets");
         var filter=f.input("Filter · address, text or protocol","");
-        var paused=f.check("Pause",false);button(f.box,"Clear monitor",s.monitor()::clear);var text=label(f.box,"");
+        var direction=f.pick("Direction",new String[]{"All","TX","RX"},"All");
+        var options=row(f.box);
+        var positions=new CheckBox(ctx);positions.setText("Positions only");options.addView(positions);
+        var paused=new CheckBox(ctx);paused.setText("Pause");options.addView(paused);
+        var text=label(f.box,"");text.setTextSize(13);
+        text.setTextIsSelectable(false);
+        text.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+        button(options,"Clear",()->confirm("Clear monitor?","Only raw packet history will be cleared.","Clear",()->{s.monitor().clear();text.setText("");}));
         f.show();
         a.main.post(new Runnable(){
             long revision=-1;String old="";
             public void run(){
                 if(!a.ready||!f.dialog.isShowing())return;
                 var m=s.monitor();String query=val(filter);
-                if(!paused.isChecked()&&(revision!=m.revision()||!old.equals(query))){
-                    revision=m.revision();old=query;
-                    var entries=m.snapshot();StringBuilder output=new StringBuilder();
+                String dir=direction.getSelectedItem().toString();
+                String key=dir+positions.isChecked()+query;
+                if(!paused.isChecked()&&(revision!=m.revision()||!old.equals(key))){
+                    revision=m.revision();old=key;
+                    var entries=m.snapshot();var output=new android.text.SpannableStringBuilder();
                     for(int i=entries.size()-1;i>=0&&output.length()<50000;i--){
                         var packet=entries.get(i);
+                        String d=m.direction(packet);
+                        if(!dir.equals("All")&&!dir.equals(d)||positions.isChecked()&&!BeaconLog.position(packet))continue;
                         if(!query.isEmpty()&&!m.matchesObserved(packet,query)&&!m.protocol(packet).contains(query))continue;
-                        output.append(when(packet.receivedAt())).append(" · ").append(m.direction(packet)).append(" · ")
-                            .append(m.protocol(packet)).append("\n").append(PacketMonitor.raw(packet)).append("\n").append(m.details(packet)).append("\n\n");
+                        int start=output.length();
+                        String raw=PacketMonitor.raw(packet);
+                        output.append(when(packet.receivedAt())).append("  ").append(d).append("  ").append(m.protocol(packet))
+                                .append("\n").append(raw).append("\n\n");
+                        output.setSpan(new android.text.style.ClickableSpan(){
+                            public void updateDrawState(android.text.TextPaint paint){
+                                paint.setColor("TX".equals(d)?0xff6ddd77:0xffb2b2f0);paint.setUnderlineText(false);
+                            }
+                            public void onClick(View v){
+                                var detail=new Form("Packet details");
+                                label(detail.box,m.details(packet));
+                                button(detail.box,"Copy packet",()->ctx.getSystemService(ClipboardManager.class)
+                                        .setPrimaryClip(ClipData.newPlainText("APRS",raw)));
+                                detail.show();
+                            }
+                        },start,output.length()-2,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     }
-                    text.setText(output.toString());
+                    text.setText(output);
                 }
                 a.main.postDelayed(this,1000);
             }

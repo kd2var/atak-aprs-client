@@ -67,6 +67,15 @@ public final class PositionBeacon {
         return new PositionBeacon(content, information, encodeUi(content, information));
     }
 
+    public PositionBeacon withMotion(double mph,double course){
+        if(!(course>=0 && course<360 && mph>=0 && mph<1150) || content.symbol().code()=='_'
+                || content.symbol().table()=='\\' && content.symbol().code()=='l')return this;
+        long degrees=Math.round(course);
+        String motion=String.format(Locale.ROOT,"%03d/%03d",degrees==0?360:degrees,Math.round(mph/1.150779448));
+        String text=information.substring(0,20)+motion+content.comment();
+        return new PositionBeacon(content,text,encodeUi(content,text));
+    }
+
     static String positionInformation(Content content, Coordinates coordinates) {
         Symbol symbol = content.symbol();
         char table = symbol.overlay() == null ? symbol.table() : symbol.overlay();

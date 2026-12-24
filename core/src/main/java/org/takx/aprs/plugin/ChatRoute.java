@@ -3,6 +3,7 @@ import org.takx.aprs.core.Ax25Decoder.Address;
 import org.takx.aprs.core.AprsMessage;
 final class ChatRoute {
     static final String ACTION="com.kd2var.atak.aprsclient.SEND_CHAT";
+    static final String GROUP="GROUP.";
     static final String PREFIX="kd2var.aprsclient.station.";
     // The ATAK 5.6 SDK SMS example supplies destinations, while some bundles also
     // include conversationId. Reject groups, conflicts and every display-name fallback.

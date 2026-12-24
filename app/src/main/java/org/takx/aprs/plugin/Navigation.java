@@ -38,7 +38,7 @@ final class Navigation {
                     return unavailable("GPS source not confirmed");
                 if(!raw.hasSpeed())speed=Double.NaN;
                 course=raw.hasBearing()?raw.getBearing():Double.NaN;
-            }else if(metadata.contains("mock")&&!metadata.contains("nmea")){
+            }else if(metadata.contains("mock")){
                 return unavailable("External source needs verification");
             }
             var fix=new SmartBeaconing.Fix(new Coordinates(point.getLatitude(),point.getLongitude()),

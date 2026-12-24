@@ -22,7 +22,7 @@ import org.takx.aprs.core.AprsMessage.Envelope;
 
 final class BroadcastStore {
     private static final int MAX_RECEIVED = 1000;
-    private static final int MAX_HISTORY = 5000;
+    private static final int MAX_HISTORY = Integer.MAX_VALUE;
     private static final int MAX_DEFINITIONS = 100;
     private static final Duration DUPLICATES = Duration.ofSeconds(60);
 
@@ -226,6 +226,13 @@ final class BroadcastStore {
         groupMessage(new GroupMessage(to, envelope.sender().toString(), text.text(), text.number(), time, false));
     }
 
+    void deleteGroupHistory(String group) throws IOException {
+        var state=snapshot;
+        var kept=new ArrayList<>(state.history());
+        kept.removeIf(e->e.group().equals(group));
+        save(new Snapshot(state.retention(),state.groups(),state.bulletinGroups(),state.received(),kept,state.outgoing()));
+    }
+
     void groupMessage(GroupMessage entry) throws IOException {
         var state = snapshot;
         if (!entry.outgoing() && state.history().stream().anyMatch(row -> !row.outgoing()
@@ -233,7 +240,7 @@ final class BroadcastStore {
                 && row.text().equals(entry.text()) && row.number().equals(entry.number())
                 && Duration.between(row.time(), entry.time()).abs().compareTo(DUPLICATES) < 0)) return;
         var entries = new ArrayList<>(state.history());
-        if (entries.size() >= MAX_HISTORY) entries.remove(0);
+
         entries.add(entry);
         save(new Snapshot(state.retention(), state.groups(), state.bulletinGroups(), state.received(), entries, state.outgoing()));
         if (!entry.outgoing()) incoming.accept(new AprsNotifications.Alert(AprsNotifications.Category.GROUP,

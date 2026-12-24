@@ -1,5 +1,147 @@
 # ATAK APRS Client development handoff
 
+## Bulletin-only update · 2026-12-23
+
+My Bulletins now lists persistent outgoing bulletins with offline New/Edit/Save,
+separate Send over RF, repeat controls and local Delete. Disconnected sends
+show feedback. Received Bulletins refreshes in place after deletion.
+One incremental offline CivDebug build and Pixel 3a in-place upgrade succeeded.
+Manual testing pending. The earlier checksum and tests below predate this APK.
+
+`app/build/outputs/apk/civ/debug/ATAK-Plugin-atakaprsclient-0.1.0-cbe5eb19-5.6.0-civ-debug.apk`
+
+## Corrective cycle · 2026-12-23 · current instructions
+
+This section and the first section of TESTING_CHECKLIST.md supersede historical
+checkpoints below, including instructions to wait for the D2 retest. The operator
+confirmed AGWPE RX and TX, UV-Pro Classic KISS, Graywolf localhost, personal chat,
+groups and bulletins on D2. Mobile SmartBeaconing was a preliminary PASS after
+tuning. KISS acceptance cannot prove RF output. Check voice squelch independently.
+DigiRig instability has no established software cause. Defer extended mobile work
+until direct USB-C hardware is available. Use Graywolf in the vehicle.
+
+Local baseline cbe5eb19efea1c645b8e606415d4c56dcf8e4ad9, 405 files, master clean at
+creation. One authorized commit only. Excluded local SDKs, caches, .takdev,
+local.properties, credentials, keys, logs, generated output, APKs and archives.
+The wrapper and source assets are tracked. No remote. Corrective edits and new
+files remain uncommitted. Keep untracked source and tests when resuming. No release,
+submission, push, additional commit, live testing or unrelated device changes.
+Use the cached script below. Git now changes TakDev output names and version codes.
+
+### Implementation notes
+
+* Controls and Stations share a single session with separate scroll positions.
+  Native info shows the symbol, local times, formatted motion, weather, path H bits,
+  positions and available packet history. Dismiss before chat. Stop RF confirmation
+  is only on the manual control. Closing the pane leaves links running.
+* MapControls uses the 5.6.0 videocollections MapMenuFactory and SDK button handler,
+  checks the actual owned marker and unregisters on unload. D2 had selection
+  tracking but no standalone menu factory. APRSImport was a visual reference only.
+  The lower-right RootLayoutWidget row is below the position box, left aligned
+  as accepted by the operator after seeing the Pixel. Do not reposition. Red
+  stopped/lost, yellow connecting, green connected. A failed RF client outranks
+  working IS until Stop RF. Individual link states remain in Controls. No new
+  disconnect alert. TCP does not report Graywolf modem or USB health.
+* Keep all 288 images. StationMap renders local nevercot markers with separate
+  identities from contacts, using internal bitmaps and overlays. D2 populated
+  UserIconDatabase on receive. The migration replaces only the old APRS Client
+  set at its owned UID, retaining base paths and checking each icon on startup.
+  APRS Client Symbols has 188 addressable slots, printable ! through ~ on each
+  wire table. Table 2 and slots 94–95 have no independent wire identity. Never
+  alter APRSImport collections. SymbolPath matches strict owner, group, name and
+  slot for owned, legacy APRSImport and v3 paths. No verified mapping for other
+  packs or generic ATAK symbols. Require manual choice, review image and overlay.
+  Legacy overlay-only dropper entries may need reselection.
+* Smart defaults 5/60 mph, 15/2 min, 15 s, 10°, 240 degree-mph. D2 float slope
+  becomes slopeMph once, preserving the old value times ten. Existing saved
+  settings win. Reset in the form requires Save. Intervals use rounded seconds
+  internally. Reviewed https://github.com/ge0rg/aprsdroid/blob/master/src/location/SmartBeaconing.scala
+  for units. Retain capped inverse-speed timing instead of APRSdroid's linear
+  interpolation. At 5 mph new defaults cap at 900 seconds. Legacy 1800 gives
+  1440. Compare shortest true course change to the last submitted moving fix,
+  strictly greater than angle plus slope/mph. Minimum time inclusive. Use ATAK
+  preferred source and elapsed time, reject mock and stale fixes. See Navigation
+  for internal corroboration. External provider provenance still needs validation.
+* Decode the submitted frame once for the station and history, with course/speed
+  when both known and supported. No follow-self or update on failure. Own echo
+  remains in monitor only. Other station duplicates use the repository window.
+  TX and RX binary histories keep 200 each by default, adjustable 1–2000,
+  independent totals, latest retained entries and deletion. Snapshots every
+  ten seconds and at shutdown. A sudden process kill can lose recent changes.
+  StationStore v3 retains transport and reads v1/v2 as Cached. Stale, list
+  visibility, map visibility and expiration remain separate. Defaults 60/1440 min.
+* Monitor uses TNC2 text, direction, position and text filters, pause, copy,
+  details and confirmed clear. 1000 packets, 50k display budget and one-second
+  update. Green TX and lavender RX brighten APRSdroid PostListAdapter colors.
+  AX.25 and transport receive diagnostics are opt-in. KISS envelopes are
+  reconstructed from decoded frames, not a physical serial stream capture.
+* GeoChat uses owned single-recipient connectors. Subscribed groups get a
+  dedicated GROUP. virtual contact on demand, without native TAK group fan-out.
+  Personal alerts default on, group and bulletin off. Muted arrivals save to
+  ChatDatabase without an alert broadcast unless already visible. Bulletin
+  notifications use a separate Android channel. No startup replay. Removed
+  redundant increment before native delivery and dropped-read coalescing.
+  Read on connector open and poll visible native fragments for owned targets.
+  Old conversations remain available through Messages. Message history has
+  no age/5000-entry purge. Storage and RAM still limit full-file snapshots.
+  Default group initialization and RF-only ACK/REJ/reply-ACK matching retained.
+  Messages shows peer, number, status, attempts and supplied outgoing GeoChat ID.
+  No safe native APRS delivery renderer or reliable deletion signal identified.
+  ChatDatabaseListener is package-private. The public removeChatMessage by ID
+  does not establish native deletion intent. Plugin and host copies require
+  separate deletion. No synthetic receipt, host database patch or replay.
+* My Published Objects and Received objects are separate. D2 prematurely saved
+  KILLED even offline. Require configured ownership and current packet, persist
+  inactive only after submission and cancel schedule then. Failed kill leaves
+  the active schedule intact. Delete locally to stop without sending. Received
+  removal writes only the entity snapshot. APRS101 chapter 11 confirms nine
+  name bytes, * live, _ killed, UTC ddHHmmz. Shared incoming names can change
+  owner under the protocol. Tombstones suppress older received times. A later
+  live report can revive the name. No confirmed cause for the remote radio
+  report without captures at both ends.
+* Same application ID, tower resource, TOCALL APZTKX, manual starts, RF modes,
+  independent IS, Graywolf integration and selected-point-only publication.
+  No forwarding of normal ATAK events. Existing hardware limits below apply.
+
+### Final artifact and validation
+
+Installed on Pixel 3a Android 12, ATAK CIV 5.6.0.RC. Package
+com.kd2var.atak.aprsclient, 0.1.0 (cbe5eb19) - [5.6.0], versionCode 1798059043.
+The hash in the filename identifies the baseline HEAD, not the working-tree diff.
+
+    app/build/outputs/apk/civ/debug/ATAK-Plugin-atakaprsclient-0.1.0-cbe5eb19-5.6.0-civ-debug.apk
+    1665e564d46a300e074e05192f97b311a8269354856e009dc9243f66f12f7c5d
+
+The initial candidate passed 119 desktop and 117 Android tests after adapting
+two fixture String.lines calls to BufferedReader. It showed white ATAK spot
+icons. The correction used a custom type and applied the bitmap after insertion.
+An intermediate compile failed due to a leftover ChronoUnit reference. Removed
+obsolete CoT lifetime argument. Final build 120 desktop PASS and 122 ART PASS.
+See current checklist for separate statuses. No instrumentation. APK API 26
+and standalone lint PASS. AGP lint BLOCKED offline. No dependency updates.
+ADB upgrade required manual enablement. Restart then auto-loaded. Both links
+stopped. Before and after installed checksums match the final ART candidate.
+Private evidence under ignored build/final-*.png includes maps and callsigns.
+Keep local. Do not publish. Next action is operator testing from the checklist.
+
+Use JDK 17 and scripts/desktop-build.sh --offline :core:test :app:assembleCivDebug
+only when needed. Run python3 scripts/check-apk-api.py on that exact APK, then
+scripts/android-packet-tests.sh DEVELOPMENT_DEVICE_SERIAL APK_PATH. Verify SHA
+against installed base.apk. scripts/art-fixtures.py adapts only temporary test
+sources. All suites except a desktop classfile and Java2D test run on device.
+Swing display assertions compare formatted text directly. DeviceRuntimeTest
+uses a denying ContextWrapper for three service failures and decodes 288 bitmap
+assets from the APK. Actual candidate classes precede runner DEX in app_process.
+No hardware calls or production storage. See build/candidate-art.log and
+build/candidate-lint.log. For standalone lint combine current production sources
+and classes, merged manifest and SDK main.jar in an ignored Android project
+targeting android-36, with the seven checks listed in TESTING_CHECKLIST.md.
+
+---
+
+## Historical handoff through D2
+
+
 Stage 1 and its supplemental audit are approved. Continue Stage 2. No release,
 remote publication, signing submission or Stage 3 work has been authorized.
 

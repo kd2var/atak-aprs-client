@@ -11,7 +11,8 @@ out=Path('build')/('atak-aprs-client-v'+version+'.zip')
 files=set(map(Path,('README.md','LICENSE','NOTICE','settings.gradle','build.gradle','gradle.properties',
     'gradlew','gradlew.bat','gradle/wrapper/gradle-wrapper.jar','gradle/wrapper/gradle-wrapper.properties',
     'app/build.gradle','core/build.gradle','app/proguard-gradle.txt','app/proguard-gradle-repackage.txt',
-    'scripts/check-java.sh','scripts/package-source.sh')))
+    'scripts/check-java.sh','scripts/package-source.sh','scripts/DeviceRuntimeTest.java','scripts/art-fixtures.py','scripts/android-packet-tests.sh',
+    'scripts/check-apk-api.py','scripts/desktop-build.sh')))
 for root in ('app/src','core/src','docs'):
     for p in Path(root).rglob('*'):
         if p.suffix.lower() not in {'.java','.xml','.png','.md','.txt','.json','.properties'}:continue

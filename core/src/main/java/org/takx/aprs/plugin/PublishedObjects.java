@@ -164,11 +164,6 @@ final class PublishedObjects {
         }
     }
 
-    void stop(ObjectPacket packet) throws IOException {
-        var current = find(packet.route().source(), packet.name());
-        replace(new Publication(packet, State.KILLED, current.submittedAt(), false, current.createdAt(), current.intervalMinutes()));
-    }
-
     void record(ObjectPacket packet, boolean live, Instant sentAt) throws IOException {
         record(packet, live, sentAt, false);
     }

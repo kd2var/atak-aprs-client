@@ -13,6 +13,11 @@ final class MobileBeacon {
         last=now;
         course=position.courseValid() && position.movingData() && position.mph()>0 ? position.course() : Double.NaN;
     }
+    synchronized String reason(Mode mode,SmartBeaconing smart,Fix fix,long now){
+        if(mode==Mode.FIXED)return "Fixed interval";
+        if(now-last<1000L*smart.interval(fix.mph()))return "SmartBeaconing corner trigger";
+        return fix.mph()<smart.slow()?"SmartBeaconing slow interval":"SmartBeaconing speed interval";
+    }
     synchronized boolean due(Mode mode,SmartBeaconing smart,int fixed,Fix fix,long now,boolean ready){
         if(!ready || mode==Mode.MANUAL){reset();return false;}
         if(fix==null||!fix.fresh(now)||mode==Mode.SMART&&!fix.movingData()){

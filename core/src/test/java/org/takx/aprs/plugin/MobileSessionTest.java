@@ -25,6 +25,7 @@ public class MobileSessionTest {
     }
 
     private static class Radio implements RfTransport {
+        volatile boolean failWrite;
         volatile Status state=Status.DISCONNECTED;
         final List<byte[]> writes=new CopyOnWriteArrayList<>();
         final Consumer<RfFrame> receiver;
@@ -36,7 +37,7 @@ public class MobileSessionTest {
         public void connect(){state=Status.CONNECTED;}
         public void close(){state=Status.DISCONNECTED;}
         public boolean sendRawFrame(byte[] data, BooleanSupplier allowed){
-            if(state!=Status.CONNECTED||!allowed.getAsBoolean())return false;
+            if(failWrite||state!=Status.CONNECTED||!allowed.getAsBoolean())return false;
             writes.add(data);return true;
         }
     }
@@ -94,6 +95,34 @@ public class MobileSessionTest {
             assertEquals(0,radios.get(1).connectedSession());
         }
     }
+    @Test public void successfulAndFailedKill()throws Exception{
+        try(var session=create()){
+            session.connectRf();var radio=radios.get(0);
+            var packet=session.objectPacket("LEADER",new PositionBeacon.Coordinates(1,2),session.beaconSettings().symbol(),"");
+            session.submitObject(packet,PluginSession.ObjectAction.CREATE).get(3,TimeUnit.SECONDS);
+            var live=session.publishedObjects().get(0);
+            session.setObjectAutomatic(live,true);
+            radio.failWrite=true;
+            session.submitObject(packet,PluginSession.ObjectAction.KILL).get(3,TimeUnit.SECONDS);
+            assertTrue(session.publishedObjects().get(0).active());
+            session.disconnectRf();
+            assertThrows(IllegalStateException.class,()->session.submitObject(packet,PluginSession.ObjectAction.KILL));
+            session.connectRf();
+            session.submitObject(packet,PluginSession.ObjectAction.KILL).get(3,TimeUnit.SECONDS);
+            var dead=session.publishedObjects().get(0);
+            assertFalse(dead.active());assertFalse(dead.automatic());assertNull(session.nextObjectTransmission(dead));
+            assertTrue(Ax25Decoder.decode(radios.get(1).writes.get(0)).informationText().startsWith(";LEADER   _"));
+            session.deletePublication(dead);assertEquals(1,radios.get(1).writes.size());
+        }
+    }
+    @Test public void failedSubmissionDoesNotCreatePosition()throws Exception{
+        try(var session=create()){
+            session.elapsed=()->10001;session.connectRf();radios.get(0).failWrite=true;
+            session.navigate(MobileTest.at(10000,10,40),MobileBeacon.Mode.MANUAL,SmartBeaconing.DEFAULT,true);
+            waitFor(()->session.beaconState().stage()==BeaconScheduler.Stage.FAILED);
+            assertTrue(session.snapshots().isEmpty());assertEquals(0,session.tx.count());
+        }
+    }
     @Test public void blockedKissConnectCanBeStopped()throws Exception{
         var started=new CountDownLatch(1);
         var closed=new CountDownLatch(1);
@@ -144,7 +173,9 @@ public class MobileSessionTest {
                 waitFor(()->session.messages().history().size()==1);
                 assertEquals(MessageService.Status.RECEIVED,session.messages().history().get(0).status());
                 assertTrue(radios.get(0).writes.isEmpty());
-                session.disconnectRf();
+                radios.get(0).state=RfTransport.Status.DISCONNECTED;
+                assertEquals(0,session.indicator());
+                session.disconnectRf();assertEquals(2,session.indicator());
                 assertTrue(session.internetState().session()>0);
                 session.connectRf();
                 session.disconnectInternet();

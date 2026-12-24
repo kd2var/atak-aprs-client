@@ -63,7 +63,7 @@ public class AprsGeoChatBridge {
     aprsContacts.remove(callsign);
     }
 
-    public void receiveAprsMessage(String source, String dest, String body) {
+    public void receiveAprsMessage(String source, String body, boolean notify, boolean visible) {
 
         IndividualContact contact = getOrCreateAprsContact(source);
 
@@ -92,10 +92,11 @@ public class AprsGeoChatBridge {
 
         chatDb.addChat(messageBundle);
 
-        int unread = contact.getExtras().getInt("unreadMessageCount", 0);
-        contact.getExtras().putInt("unreadMessageCount", unread + 1);
-        Contacts.getInstance().updateTotalUnreadCount();
-
+        if(!notify&&!visible){
+            contact.setUnreadCount(contact.getUnreadCount()+1);
+            Contacts.getInstance().updateTotalUnreadCount();
+            return;
+        }
         Intent gotNewChat = new Intent();
         gotNewChat.setAction("com.atakmap.android.chat.NEW_CHAT_MESSAGE");
         gotNewChat.putExtra("id", messageBundle.getLong("id"));

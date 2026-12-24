@@ -8,7 +8,8 @@ import java.time.*;
 import java.nio.file.Files;
 
 public class MobileTest {
-    final SmartBeaconing s=SmartBeaconing.DEFAULT;
+    // Exercise the original customized D2 profile after migration.
+    final SmartBeaconing s=new SmartBeaconing(5,60,1800,120,28,SmartBeaconing.migratedSlope(null,26f),30);
     static Fix at(long now,double mph,double angle){return new Fix(new Coordinates(42,-73),now,mph,angle,true);}
     @Test public void boundaries(){
         assertEquals(1800,s.interval(0));assertEquals(1800,s.interval(4.99));
