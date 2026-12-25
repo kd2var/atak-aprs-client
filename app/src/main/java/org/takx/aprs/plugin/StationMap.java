@@ -123,7 +123,7 @@ final class StationMap {
             place(next,OBJECT+entity.source()+"."+entity.key().kind()+"."+entity.key().name(),entity.key().name(),
                     pos.latitude(),pos.longitude(),pos.symbol(),packet.comment(),packet.receivedAt());
         }
-        if(!session.objectSettings().hideLocal())for(var pub:session.publishedObjects()){
+        for(var pub:session.visiblePublications()){
             if(!pub.active())continue;
             var obj=pub.packet();var pt=obj.position();
             place(next,OBJECT+obj.route().source()+".OBJECT."+obj.name(),obj.name(),pt.latitude(),pt.longitude(),

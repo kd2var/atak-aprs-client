@@ -269,6 +269,7 @@ final class PluginSession implements AutoCloseable {
     synchronized void connectRf() {
         if (client!=null && client.status()!=RfTransport.Status.DISCONNECTED) return;
         cancelRadioWork();
+        if(!internetRequested || !internetSettings.transmit())endTracking();
         manualRf = true;
         if (active() && running && (client == null || client.status() == RfTransport.Status.DISCONNECTED)) {
             restartConnection();
@@ -277,7 +278,7 @@ final class PluginSession implements AutoCloseable {
 
     synchronized void disconnectRf() throws IOException {
         manualRf = false;
-        if(internet==null||!internet.authorized())mobile.reset();
+        if(!internetRequested || !internetSettings.transmit())endTracking();
         restartConnection();
         cancelRadioWork();
     }
@@ -309,12 +310,13 @@ final class PluginSession implements AutoCloseable {
             throw new IllegalStateException("Enable APRS-IS first");
         }
         if(internet!=null && internet.state().status().startsWith("Disconnected")) closeInternet();
+        if(!internetRequested && !manualRf && !radioReady())endTracking();
         internetRequested = true;
         internetTick(ownPosition);
     }
 
     synchronized void disconnectInternet() {
-        if(!radioReady())mobile.reset();
+        if(!manualRf && !radioReady())endTracking();
         internetRequested = false;
         closeInternet();
     }
@@ -398,9 +400,9 @@ final class PluginSession implements AutoCloseable {
     }
 
     synchronized void configureBeacon(BeaconSettings next) throws IOException {
-        mobile.reset();
-        sourceGeneration++;
         next.save(beaconSettingsFile);
+        if(!next.automatic())endTracking();
+        else sourceGeneration++;
         if (!beaconSettings.callsign().equals(next.callsign()) || beaconSettings.ssid() != next.ssid()) {
             objectSchedule.reset();
             if (active() && running && resetBulletins.compareAndSet(false, true)) {
@@ -765,6 +767,10 @@ final class PluginSession implements AutoCloseable {
         objectSettings = next;
     }
 
+    synchronized List<PublishedObjects.Publication> visiblePublications(){
+        return objectSettings.hideLocal()?List.of():publishedObjects();
+    }
+
     synchronized List<PublishedObjects.Publication> publishedObjects() {
         var route = messageRoute();
         return route == null ? List.of() : publishedObjects.forSource(route.source());
@@ -991,10 +997,20 @@ final class PluginSession implements AutoCloseable {
     volatile java.util.function.LongSupplier elapsed=()->System.nanoTime()/1000000L;
     volatile SmartBeaconing.Fix currentFix;
     private volatile long sourceGeneration;
+    private long trackingSession;
+    private void endTracking(){
+        trackingSession++;
+        sourceGeneration++;
+        mobile.reset();
+    }
+    synchronized PositionBeacon.Coordinates livePosition(){
+        var fix=currentFix;
+        return fix!=null && fix.fresh(elapsed.getAsLong()) ? fix.position() : null;
+    }
     synchronized void navigate(SmartBeaconing.Fix fix,MobileBeacon.Mode mode,SmartBeaconing profile,boolean manual){
         long now=elapsed.getAsLong();
-        currentFix=fix;
         boolean valid=fix!=null && fix.fresh(now);
+        currentFix=valid?fix:null;
         if(!valid)sourceGeneration++;
         if(!active() || !running)return;
         internetTick(valid?fix.position():null);
@@ -1015,6 +1031,7 @@ final class PluginSession implements AutoCloseable {
         AprsIsClient online = internet;
         boolean transmit = internetSettings.transmit();
         var submittedFix=currentFix;
+        var session=trackingSession;
         var source=sourceGeneration;
         var configured=beaconSettings;
         return new BeaconScheduler.Link() {
@@ -1046,7 +1063,9 @@ final class PluginSession implements AutoCloseable {
                     packetCallback("TX monitor", () -> monitor.submittedBeacon(AprsReceiver.decodeTnc2(submittedAt, line), AprsIsClient.PROTOCOL));
                 }
                 if(result.submitted()){
-                    mobile.submitted(elapsed.getAsLong(),submittedFix);
+                    synchronized(PluginSession.this){
+                        if(session==trackingSession)mobile.submitted(elapsed.getAsLong(),submittedFix);
+                    }
                     packetCallback("Local position",()->{
                         var event=result.radio()?AprsReceiver.decode(submittedAt,connection.transmitPort(),frame.frame()):
                                 AprsReceiver.decodeTnc2(submittedAt,frame.content().source()+">"+frame.content().destination()+",TCPIP*:"+frame.information());

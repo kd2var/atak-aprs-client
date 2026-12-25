@@ -21,7 +21,8 @@ record SmartBeaconing(double slow, double fast, int slowSeconds, int fastSeconds
     }
     record Fix(Coordinates position, long updated, double mph, double course, boolean live) {
         boolean fresh(long now) {
-            return live && position!=null && updated>0 && now>=updated && now-updated<10000;
+            return live && position!=null && (position.latitude()!=0 || position.longitude()!=0)
+                    && updated>0 && now>=updated && now-updated<10000;
         }
         boolean movingData(){return Double.isFinite(mph) && mph>=0;}
         boolean courseValid(){return course>=0 && course<360;}

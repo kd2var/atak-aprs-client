@@ -83,8 +83,8 @@ record StationSettings(int staleMinutes, int retentionMinutes, boolean hideStale
                 .sorted(order.thenComparing(byCall)).collect(java.util.stream.Collectors.toUnmodifiableList());
     }
 
-    private Double distance(Coordinates own, Station station) {
-        if (own == null || station.position() == null) {
+    Double distance(Coordinates own, Station station) {
+        if (own == null || (own.latitude()==0 && own.longitude()==0) || station.position() == null) {
             return null;
         }
         double lat1 = Math.toRadians(own.latitude());

@@ -130,7 +130,7 @@ final class ClientPane {
         track(d);d.getButton(-2).requestFocus();
     }
     void track(AlertDialog d){
-        dialogs.add(d);d.setOnDismissListener(v->dialogs.remove(d));d.show();
+        dialogs.add(d);d.setOnDismissListener(v->{dialogs.remove(d);stationDialogs.remove(d);});d.show();
     }
     void history(BeaconLog log,String heading){
         var f=new Form(heading+" position beacons");
@@ -146,8 +146,24 @@ final class ClientPane {
         }
         f.show();
     }
-    List<StationSettings.Row> previous;
+    final List<Button> stationButtons=new ArrayList<>();
+    final Map<AlertDialog,Runnable> stationDialogs=new HashMap<>();
     int limit=60;
+    private List<Station> lastStations;
+    private StationSettings lastSettings;
+    private Coordinates lastPosition;
+    private List<StationSettings.Row> rows;
+    private List<StationSettings.Row> stationRows(StationSettings settings){
+        var stations=s.snapshots();
+        var position=s.livePosition();
+        if(stations!=lastStations || settings!=lastSettings || !Objects.equals(position,lastPosition)){
+            rows=settings.rows(stations,position);
+            lastStations=stations;
+            lastSettings=settings;
+            lastPosition=position;
+        }
+        return rows;
+    }
     void refresh(){
         rf.setText("RF · "+s.transportName()+" · "+s.status());
         net.setText("APRS-IS · "+s.internetStatus());
@@ -156,43 +172,109 @@ final class ClientPane {
                 "\nTX "+s.tx.count()+" · "+(tx==null?"—":when(tx.time())+" · "+tx.reason()+" · RF unconfirmed")+
                 "\nRX "+s.rx.count()+" · "+(rx==null?"—":when(rx.time())+" · "+rx.call())+
                 (prefs.getBoolean("triggers",false)?"\n"+s.beaconDiagnostic:""));
-        var list=s.stationSettings().rows(s.snapshots(),s.currentFix==null?null:s.currentFix.position());
+        var settings=s.stationSettings();
+        var list=stationRows(settings);
         counts.setText(list.size()+" stations · "+s.unreadMessages()+" unread messages · "+s.unreadBulletins()+" bulletins");
         stationsTab.setText("Stations ("+list.size()+")");
-        if(pages.getDisplayedChild()!=1||list.equals(previous))return;
-        previous=list;stations.removeAllViews();
-        int count=0;
-        for(var entry:list){
-            if(++count>limit){button(stations,"More stations",()->{limit+=60;previous=null;refresh();});break;}
+        if(pages.getDisplayedChild()==1)refreshRows(list,settings.units());
+    }
+    void refreshTimes(boolean visible){
+        if(visible && pages.getDisplayedChild()==1){
+            var settings=s.stationSettings();
+            refreshRows(stationRows(settings),settings.units());
+        }
+        for(var update:stationDialogs.values())update.run();
+    }
+    void refreshRows(List<StationSettings.Row> list,StationSettings.Units units){
+        int size=Math.min(limit,list.size());
+        if(size!=stationButtons.size() || stations.getChildCount()!=size+(list.size()>limit?1:0)){
+            stations.removeAllViews();
+            stationButtons.clear();
+            for(int i=0;i<size;i++){
+                var line=row(stations);
+                var icon=new ImageView(ctx);
+                line.addView(icon,dp(34),dp(34));
+                var b=button(line,"",()->station((Station)line.getTag()));
+                b.setMaxLines(2);
+                b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                stationButtons.add(b);
+            }
+            if(list.size()>limit)button(stations,"More stations",()->{limit+=60;refresh();});
+        }
+        var now=s.now();
+        for(int i=0;i<size;i++){
+            var entry=list.get(i);
             var st=entry.station();
-            var line=row(stations);
-            if(st.position()!=null)try{
-                var icon=new ImageView(ctx);icon.setImageBitmap(a.markers.bitmap(st.position().symbol()));line.addView(icon,dp(34),dp(34));
-            }catch(Exception ignored){}
-            button(line,st.address()+(st.stale()?" · stale":"")+" · "+s.receivedVia(st.address())+"\n"+when(st.lastHeard()),()->station(st));
+            var b=stationButtons.get(i);
+            var line=(LinearLayout)b.getParent();
+            line.setTag(st);
+            var icon=(ImageView)line.getChildAt(0);
+            var symbol=st.position()==null?null:st.position().symbol();
+            if(!Objects.equals(symbol,icon.getTag())){
+                try{icon.setImageBitmap(symbol==null?null:a.markers.bitmap(symbol));icon.setTag(symbol);}
+                catch(Exception ignored){icon.setImageDrawable(null);}
+            }
+            icon.setVisibility(symbol==null?View.GONE:View.VISIBLE);
+            String via=s.receivedVia(st.address());
+            String title=st.address()+(st.stale()?" · stale":"")+" · "+via+"\n"+StationText.summary(entry,via,now,units);
+            if(!title.contentEquals(b.getText()))b.setText(title);
         }
     }
     void station(Station st){
-        var pos=st.position();
-        var text=new StringBuilder();
         var dialog=new AlertDialog.Builder(ctx).setTitle("APRS · "+st.address()).setNegativeButton("Close",null);
-        if(pos!=null){
-            try{dialog.setIcon(new android.graphics.drawable.BitmapDrawable(ctx.getResources(),a.markers.bitmap(pos.symbol())));}
+        if(st.position()!=null){
+            try{dialog.setIcon(new android.graphics.drawable.BitmapDrawable(ctx.getResources(),a.markers.bitmap(st.position().symbol())));}
             catch(Exception ignored){}
+            dialog.setNeutralButton("Center",(d,i)->{
+                var current=s.findStation(st.address());
+                var pos=current==null?st.position():current.position();
+                if(pos!=null)a.map.getMapController().panTo(new GeoPoint(pos.latitude(),pos.longitude()),true);
+            });
+        }
+        dialog.setMessage(stationMessage(st,stationSummary(st))).setPositiveButton("GeoChat",(d,i)->{
+            d.dismiss();a.main.post(()->run(()->a.openChat(st.address().toString())));
+        });
+        var view=dialog.create();
+        track(view);
+        stationDialogs.put(view,new Runnable(){
+            Station previous=st;
+            String summary;
+            public void run(){
+                var current=s.findStation(st.address());
+                if(current==null)current=previous;
+                String next=stationSummary(current);
+                if(next.equals(summary) && current.equals(previous))return;
+                view.setMessage(stationMessage(current,next));
+                previous=current;
+                summary=next;
+            }
+        });
+    }
+    String stationSummary(Station st){
+        var settings=s.stationSettings();
+        var entry=new StationSettings.Row(st,settings.distance(s.livePosition(),st));
+        return StationText.summary(entry,s.receivedVia(st.address()),s.now(),settings.units());
+    }
+    String stationMessage(Station st,String summary){
+        var settings=s.stationSettings();
+        String via=s.receivedVia(st.address());
+        var text=new StringBuilder();
+        var pos=st.position();
+        if(pos!=null){
             text.append(String.format(Locale.ROOT,"%.5f, %.5f   %s%n",pos.latitude(),pos.longitude(),code(pos.symbol())));
             var m=st.motion();
             if(m.speedKnots()!=null)text.append("Speed  ").append(s.stationSettings().units().formatSpeed(m.speedKnots())).append('\n');
             if(m.courseDegrees()!=null)text.append("Course  ").append(m.courseDegrees()).append("°\n");
             if(m.altitudeMetres()!=null)text.append("Altitude  ").append(Math.round(m.altitudeMetres())).append(" m\n");
-            dialog.setNeutralButton("Center",(d,i)->a.map.getMapController().panTo(new GeoPoint(pos.latitude(),pos.longitude()),true));
         }
         String voice=VoiceFrequency.read(st.comment());
         if(st.comment()!=null&&!st.comment().isEmpty())text.append(st.comment()).append('\n');
         if(!voice.isEmpty())text.append("Voice  ").append(voice).append(" MHz\n");
-        text.append("\nHeard  ").append(when(st.lastHeard())).append(" · ").append(s.receivedVia(st.address()))
+        text.append('\n').append(summary)
+                .append('\n').append(StationText.exact(st.lastHeard())).append(" · ").append(via)
                 .append("\nFirst  ").append(when(st.firstHeard()));
         if(!st.path().isEmpty())text.append("\nPath  ").append(st.path().stream().map(p->p.address()+(p.repeated()?"*":"")).collect(java.util.stream.Collectors.joining(",")));
-        st.weather().forEach((k,v)->text.append('\n').append(k.name().replace('_',' ')).append("  ").append(v));
+        text.append(StationText.weather(st,settings.units()));
         if(st.micE()!=null){
             text.append("\nMic-E  ").append(st.micE().message().name().replace('_',' '));
             if(!st.micETelemetry().isEmpty())text.append("\nTelemetry  ").append(st.micETelemetry().stream().map(Object::toString).collect(java.util.stream.Collectors.joining(", ")));
@@ -201,10 +283,7 @@ final class ClientPane {
         for(var pt:st.track())text.append(String.format(Locale.ROOT,"%n%s  %.5f, %.5f",when(pt.receivedAt()),pt.position().latitude(),pt.position().longitude()));
         if(!st.history().isEmpty())text.append("\n\nPacket history");
         for(var p:st.history())text.append('\n').append(when(p.receivedAt())).append("  ").append(PacketMonitor.displayText(p.information()));
-        dialog.setMessage(text).setPositiveButton("GeoChat",(d,i)->{
-            d.dismiss();a.main.post(()->run(()->a.openChat(st.address().toString())));
-        });
-        track(dialog.create());
+        return text.toString();
     }
     void settings(){
         var f=new Form("Display and notifications");var o=s.stationSettings();
@@ -390,7 +469,7 @@ final class ClientPane {
             if(!next.callsign().equals(b.callsign())||next.ssid()!=b.ssid()){
                 s.disconnectRf();s.disconnectInternet();
             }
-            s.configureBeacon(next);a.smart=settings;a.mode=nextMode;
+            synchronized(s){s.configureBeacon(next);a.smart=settings;a.mode=nextMode;}
             prefs.edit().putString("mode",nextMode.name()).putString("voice",val(mhz)).putString("comment",original)
                 .putFloat("slow",(float)settings.slow()).putFloat("fast",(float)settings.fast())
                 .putInt("slowSec",settings.slowSeconds()).putInt("fastSec",settings.fastSeconds())
@@ -565,7 +644,12 @@ final class ClientPane {
         button(f.box,"New object from coordinates",()->objectEditor(null,"",null,null));
         var o=s.objectSettings();var auto=f.check("Allow scheduled publications",o.automatic());
         var interval=f.input("Default repeat · minutes",o.intervalMinutes());var hide=f.check("Hide published on map",o.hideLocal());
-        button(f.box,"Save object settings",()->s.configureObjects(new ObjectSettings(auto.isChecked(),number(interval),hide.isChecked())));
+        hide.setOnClickListener(v->run(()->{
+            var saved=s.objectSettings();
+            try{s.configureObjects(new ObjectSettings(saved.automatic(),saved.intervalMinutes(),hide.isChecked()));}
+            finally{hide.setChecked(s.objectSettings().hideLocal());}
+        }));
+        button(f.box,"Save object settings",()->s.configureObjects(new ObjectSettings(auto.isChecked(),number(interval),s.objectSettings().hideLocal())));
         label(f.box,"Published by current APRS identity");
         for(var pub:s.publishedObjects())button(f.box,pub.packet().name()+" · "+(pub.active()?"Active":"Kill submitted"),()->{
             var edit=new Form(pub.packet().name());

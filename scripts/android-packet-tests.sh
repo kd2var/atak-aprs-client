@@ -11,7 +11,7 @@ candidate=${2:-${apk[0]}}
 cache=$HOME/.gradle/caches/modules-2/files-2.1
 junit=( "$cache"/junit/junit/4.13.2/*/*.jar )
 hamcrest=( "$cache"/org.hamcrest/hamcrest-core/1.3/*/*.jar )
-core=core/build/libs/core-0.1.0.jar
+core=core/build/libs/core-0.1.1.jar
 out=$(mktemp -d build/art.XXXXXXXX)
 mkdir "$out/classes"
 tests=core/src/test/java/org/takx/aprs

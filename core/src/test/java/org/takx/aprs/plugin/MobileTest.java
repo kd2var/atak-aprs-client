@@ -29,10 +29,12 @@ public class MobileTest {
     @Test public void fixAndLoss(){
         var m=new MobileBeacon();
         var missing=at(10,Double.NaN,Double.NaN);
-        assertFalse(m.due(FIXED,s,30,missing,10,true));
+        assertTrue(m.due(FIXED,s,30,missing,10,true));
+        m.submitted(10,missing);
         assertTrue(m.due(FIXED,s,30,at(30010,Double.NaN,Double.NaN),30010,true));
         assertFalse(m.due(SMART,s,30,missing,30010,true));
-        assertFalse(m.due(SMART,s,30,at(500000,60,0),500000,true));
+        assertTrue(m.due(SMART,s,30,at(500000,60,0),500000,true));
+        m.submitted(500000,at(500000,60,0));
         assertFalse(m.due(SMART,s,30,new Fix(missing.position(),600000,60,0,false),600000,true));
         assertFalse(m.due(SMART,s,30,at(700000,0,0),700000,true));
         assertTrue(m.due(SMART,s,30,at(2500000,0,0),2500000,true));

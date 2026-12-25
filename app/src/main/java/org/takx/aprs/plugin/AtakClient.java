@@ -190,12 +190,14 @@ public class AtakClient implements IPlugin {
             try{
                 navigate(false);
                 long now=SystemClock.elapsedRealtime();
-                if(now-lastRefresh<2000)return;
-                lastRefresh=now;
-                var stations=current.snapshots();
+                boolean full=now-lastRefresh>=2000;
+                if(full)lastRefresh=now;
+                var stations=full?current.snapshots():null;
                 main.post(()->{
                     if(!ready||session!=current)return;
                     try{
+                        if(ui!=null)ui.refreshTimes(!full && host.isPaneVisible(pane));
+                        if(!full)return;
                         if(controls!=null)controls.refresh();
                         if(current.unreadMessages()>0)read(visibleChat());
                         markers.update(current,stations);
@@ -209,8 +211,11 @@ public class AtakClient implements IPlugin {
         var s=session;
         String previous=gps.provider;
         var fix=gps.read(context);
-        if(!Objects.equals(previous,gps.provider))s.navigate(null,mode,smart,false);
-        s.navigate(fix,mode,smart,manual);
+        // Read mode and profile together with the matching session settings.
+        synchronized(s){
+            if(!Objects.equals(previous,gps.provider))s.navigate(null,mode,smart,false);
+            s.navigate(fix,mode,smart,manual);
+        }
     }
     void notice(String text){
         main.post(()->{if(loaded)Toast.makeText(context,text==null?"APRS action unavailable":text,Toast.LENGTH_SHORT).show();});

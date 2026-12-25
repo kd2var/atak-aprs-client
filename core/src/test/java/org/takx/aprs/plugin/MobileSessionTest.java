@@ -95,6 +95,92 @@ public class MobileSessionTest {
             assertEquals(0,radios.get(1).connectedSession());
         }
     }
+    @Test public void automaticStartAndRecovery()throws Exception{
+        for(var mode:List.of(MobileBeacon.Mode.FIXED,MobileBeacon.Mode.SMART)){
+            radios.clear();
+            try(var session=create()){
+                session.elapsed=()->10001;
+                var smart=SmartBeaconing.DEFAULT;
+                var fix=MobileTest.at(10000,30,20);
+                session.connectRf();
+                session.navigate(null,mode,smart,false);
+                session.navigate(new SmartBeaconing.Fix(new PositionBeacon.Coordinates(0,0),10000,30,0,true),mode,smart,false);
+                session.navigate(MobileTest.at(1,30,0),mode,smart,false);
+                session.navigate(fix,MobileBeacon.Mode.MANUAL,smart,false);
+                assertNull(session.beaconState().lastAttempt());
+                session.disconnectRf();
+                session.navigate(fix,mode,smart,false);
+                assertNull(session.beaconState().lastAttempt());
+                session.connectRf();
+                session.navigate(fix,mode,smart,false);
+                waitFor(()->session.beaconState().lastSubmitted()!=null);
+                var radio=radios.get(1);
+                assertEquals(1,radio.writes.size());
+                assertTrue(session.receivedVia(session.snapshots().get(0).address()).startsWith("Submitted"));
+                radio.close();
+                session.navigate(fix,mode,smart,false);
+                radio.connect();
+                assertFalse(session.mobile.due(mode,smart,600,fix,10001,true));
+                assertEquals(mode==MobileBeacon.Mode.SMART,session.mobile.due(mode,smart,600,MobileTest.at(25001,30,80),25001,true));
+                session.disconnectRf();
+                session.connectRf();
+                assertTrue(session.mobile.due(mode,smart,600,fix,10001,true));
+            }
+        }
+    }
+    @Test public void dualAndSequentialStartup()throws Exception{
+        for(boolean together:List.of(true,false)){
+            radios.clear();
+            try(var server=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"));var session=create()){
+                var fix=MobileTest.at(10000,30,40);
+                session.elapsed=()->10001;
+                session.configureInternet(new AprsIsSettings(true,false,true,"127.0.0.1",server.getLocalPort(),"123",10,fix.position()));
+                session.connectRf();
+                if(!together){
+                    session.navigate(fix,MobileBeacon.Mode.FIXED,SmartBeaconing.DEFAULT,false);
+                    waitFor(()->session.beaconState().lastSubmitted()!=null);
+                }
+                session.connectInternet();
+                server.setSoTimeout(2000);
+                try(var peer=server.accept()){
+                    peer.setSoTimeout(2000);
+                    var out=new PrintWriter(peer.getOutputStream(),true,StandardCharsets.US_ASCII);
+                    var in=new BufferedReader(new InputStreamReader(peer.getInputStream(),StandardCharsets.US_ASCII));
+                    out.println("# fixture");
+                    assertTrue(in.readLine().contains("pass 123"));
+                    out.println("# logresp N1OWN-15 verified, server TEST");
+                    waitFor(()->session.internetState().authorized());
+                    session.navigate(fix,MobileBeacon.Mode.FIXED,SmartBeaconing.DEFAULT,false);
+                    waitFor(()->session.beaconState().lastSubmitted()!=null);
+                    if(together)assertTrue(in.readLine().startsWith("N1OWN-15>"));
+                    assertEquals(1,radios.get(0).writes.size());
+                    session.disconnectRf();
+                    assertFalse(session.mobile.due(MobileBeacon.Mode.FIXED,SmartBeaconing.DEFAULT,600,fix,10001,true));
+                }
+            }
+        }
+    }
+    @Test public void persistentVisibilityOnly()throws Exception{
+        try(var session=create()){
+            session.connectRf();
+            var file=session.uiFile("objects");
+            session.configureObjects(new ObjectSettings(false,10,true));
+            assertTrue(ObjectSettings.load(file).hideLocal());
+            var packet=session.objectPacket("LEADER",new PositionBeacon.Coordinates(1,2),session.beaconSettings().symbol(),"");
+            session.submitObject(packet,PluginSession.ObjectAction.CREATE).get(3,TimeUnit.SECONDS);
+            assertTrue(session.visiblePublications().isEmpty());
+            var live=session.publishedObjects().get(0);
+            session.configureObjects(ObjectSettings.defaults());
+            assertEquals(List.of(live),session.visiblePublications());
+            assertFalse(ObjectSettings.load(file).hideLocal());
+            session.configureObjects(new ObjectSettings(false,10,true));
+            session.deletePublication(live);
+            session.disconnectRf();
+            assertTrue(session.publishedObjects().isEmpty());
+            assertTrue(ObjectSettings.load(file).hideLocal());
+            assertEquals(1,radios.get(0).writes.size());
+        }
+    }
     @Test public void successfulAndFailedKill()throws Exception{
         try(var session=create()){
             session.connectRf();var radio=radios.get(0);
@@ -118,8 +204,9 @@ public class MobileSessionTest {
     @Test public void failedSubmissionDoesNotCreatePosition()throws Exception{
         try(var session=create()){
             session.elapsed=()->10001;session.connectRf();radios.get(0).failWrite=true;
-            session.navigate(MobileTest.at(10000,10,40),MobileBeacon.Mode.MANUAL,SmartBeaconing.DEFAULT,true);
+            session.navigate(MobileTest.at(10000,10,40),MobileBeacon.Mode.SMART,SmartBeaconing.DEFAULT,false);
             waitFor(()->session.beaconState().stage()==BeaconScheduler.Stage.FAILED);
+            assertTrue(session.mobile.due(MobileBeacon.Mode.SMART,SmartBeaconing.DEFAULT,600,MobileTest.at(10000,10,40),10001,true));
             assertTrue(session.snapshots().isEmpty());assertEquals(0,session.tx.count());
         }
     }
@@ -152,6 +239,9 @@ public class MobileSessionTest {
             session.navigate(fix,MobileBeacon.Mode.MANUAL,SmartBeaconing.DEFAULT,true);
             session.navigate(fix,MobileBeacon.Mode.MANUAL,SmartBeaconing.DEFAULT,true);
             waitFor(()->session.beaconState().lastSubmitted()!=null);
+            assertTrue(session.mobile.due(MobileBeacon.Mode.SMART,SmartBeaconing.DEFAULT,30,MobileTest.at(25001,30,120),25001,true));
+            assertFalse(session.mobile.due(MobileBeacon.Mode.FIXED,SmartBeaconing.DEFAULT,30,MobileTest.at(40000,10,40),40000,true));
+            assertTrue(session.mobile.due(MobileBeacon.Mode.FIXED,SmartBeaconing.DEFAULT,30,MobileTest.at(40001,10,40),40001,true));
             session.disconnectRf();
             assertEquals(1,radios.get(0).writes.size());
             assertThrows(IllegalStateException.class,()->session.navigate(fix,MobileBeacon.Mode.MANUAL,SmartBeaconing.DEFAULT,true));
