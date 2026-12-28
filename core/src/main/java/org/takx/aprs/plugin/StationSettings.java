@@ -58,7 +58,7 @@ record StationSettings(int staleMinutes, int retentionMinutes, boolean hideStale
     }
 
     static StationSettings defaults() {
-        return new StationSettings(60, 1440, false, true, Sort.LAST_HEARD, Units.MILES);
+        return new StationSettings(60, 1440, true, true, Sort.LAST_HEARD, Units.MILES);
     }
 
     Duration staleAfter() { return Duration.ofMinutes(staleMinutes); }
@@ -105,7 +105,7 @@ record StationSettings(int staleMinutes, int retentionMinutes, boolean hideStale
             props.load(input);
             return new StationSettings(Integer.parseInt(props.getProperty("staleMinutes", "30")),
                     Integer.parseInt(props.getProperty("retentionMinutes", "1440")),
-                    ConnectionSettings.flag(props, "hideStaleMap", "false"),
+                    ConnectionSettings.flag(props, "hideStaleMap", Boolean.toString(defaults().hideStaleMap())),
                     ConnectionSettings.flag(props, "showStaleList", "true"),
                     Sort.valueOf(props.getProperty("sort", Sort.LAST_HEARD.name())),
                     Units.valueOf(props.getProperty("units", Units.MILES.name())));

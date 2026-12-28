@@ -92,9 +92,27 @@ public class CorrectiveTest {
     @Test public void visibilityDoesNotExpire() {
         var repo=repositoryAt(START.plusSeconds(4000));
         repo.accept(packet(START,"!4903.50N/07201.75W>"));
-        var options=new StationSettings(60,1440,true,true,StationSettings.Sort.LAST_HEARD,StationSettings.Units.MILES);
+        var options=StationSettings.defaults();
+        assertEquals(60,options.staleMinutes());
+        assertEquals(1440,options.retentionMinutes());
+        repo.setRetention(options.staleAfter(),options.expireAfter());
         var entries=repo.snapshots(true);
         assertTrue(options.onMap(entries).isEmpty());assertEquals(1,options.rows(entries,null).size());
+        repo.accept(packet(START.plusSeconds(4000),"!4903.51N/07201.75W>"));
+        assertEquals(1,options.onMap(repo.snapshots(true)).size());
+    }
+    @Test public void staleMapDefaultAndSavedOverrides()throws Exception{
+        var file=Files.createTempDirectory("station-display").resolve("station-display.properties");
+        assertTrue(StationSettings.load(file).hideStaleMap());
+        Files.writeString(file, "staleMinutes=45\n");
+        var partial=StationSettings.load(file);
+        assertTrue(partial.hideStaleMap());
+        assertEquals(45,partial.staleMinutes());
+        for(boolean hide:new boolean[]{false,true}){
+            var settings=new StationSettings(45,1440,hide,true,partial.sort(),partial.units());
+            settings.save(file);
+            assertEquals(settings,StationSettings.load(file));
+        }
     }
     @Test public void groupReadAndDeletion()throws Exception{
         var path=Files.createTempDirectory("groups").resolve("data");

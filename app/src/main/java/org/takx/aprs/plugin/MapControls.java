@@ -4,6 +4,7 @@ import android.graphics.*;
 import android.view.Gravity;
 import com.atakmap.android.ipc.AtakBroadcast;
 import com.atakmap.android.maps.*;
+import com.atakmap.android.maps.assets.MapAssets;
 import com.atakmap.android.menu.*;
 import com.atakmap.android.widgets.*;
 import gov.tak.api.widgets.IMapMenuButtonWidget;
@@ -12,6 +13,7 @@ import org.takx.aprs.core.AprsMessage;
 /** ATAK owns layout, hit testing and menu dismissal. */
 final class MapControls implements MapMenuFactory {
     private final AtakClient client;
+    private final MenuResourceFactory resources;
     private final TextWidget status=new TextWidget("APRS");
     private final LinearLayoutWidget row=new LinearLayoutWidget();
     private final LinearLayoutWidget corner;
@@ -20,6 +22,8 @@ final class MapControls implements MapMenuFactory {
     private void controls(){client.main.post(()->{if(client.ready){client.show();client.ui.page(0);}});}
     MapControls(AtakClient client){
         this.client=client;
+        resources=new MenuResourceFactory(client.map,client.map.getMapData(),
+                new MapAssets(client.map.getContext()),new MenuMapAdapter());
         var root=(RootLayoutWidget)client.map.getComponentExtra("rootLayoutWidget");
         corner=root.getLayout(RootLayoutWidget.BOTTOM_RIGHT);
         status.setBackground(Color.TRANSPARENT);
@@ -56,12 +60,44 @@ final class MapControls implements MapMenuFactory {
         return new WidgetIcon.Builder().setImageRef(0,MapDataRef.parseUri(StationMap.uri(bmp)))
                 .setSize(32,32).setAnchor(16,16).build();
     }
+    private void addNative(MapMenuWidget menu,MapItem item,String name,String icon){
+        var action=resources.resolveAction("actions/"+name+".xml");
+        if(action==null)return;
+        var button=new MapMenuButtonWidget(client.map.getContext());
+        if("toggle_crumb".equals(name)){
+            button.setSelectable(true);
+            if(item.getMetaBoolean("tracks_on",false))button.setState(AbstractButtonWidget.STATE_SELECTED);
+        }
+        button.setIcon(new WidgetIcon.Builder()
+                .setImageRef(0,MapDataRef.parseUri("asset:///icons/"+icon+".png"))
+                .setSize(32,32).setAnchor(16,16).build());
+        button.setOnButtonClickHandler(new IMapMenuButtonWidget.OnButtonClickHandler(){
+            public boolean isSupported(Object target){return target==item||target==null;}
+            public void performAction(Object target){
+                if(isSupported(target)&&client.ready&&client.markers.owned.get(item.getUID())==item
+                        &&item.getGroup()!=null)action.performAction(client.map,item);
+            }
+        });
+        menu.addWidget(button);
+    }
     public MapMenuWidget create(MapItem item){
-        if(!client.ready||item==null||!item.getUID().startsWith(StationMap.STATION)
-                ||client.markers.owned.get(item.getUID())!=item)return null;
-        String call=item.getUID().substring(StationMap.STATION.length());
+        if(!client.ready||item==null||client.markers.owned.get(item.getUID())!=item)return null;
+        boolean station=item.getUID().startsWith(StationMap.STATION);
+        if(!station&&!item.getUID().startsWith(StationMap.OBJECT))return null;
         var menu=new MapMenuWidget();
-        menu.setCoveredAngle(100);menu.setStartAngle(115);
+        if(station)addStationActions(menu,item);
+        // Resolve only local tools. The default marker menu can also edit or share items.
+        addNative(menu,item,"lockcam","lock");
+        addNative(menu,item,"bloodhound","bloodhound");
+        addNative(menu,item,"pairingline","pairing_line");
+        if(station)addNative(menu,item,"toggle_crumb","breadcrumbs");
+        int count=menu.getChildWidgets().size();
+        if(count==0)return null;
+        menu.setCoveredAngle(50*count);menu.setStartAngle(115);
+        return menu;
+    }
+    private void addStationActions(MapMenuWidget menu,MapItem item){
+        String call=item.getUID().substring(StationMap.STATION.length());
         for(boolean message:new boolean[]{false,true}){
             var button=new MapMenuButtonWidget(client.context);
             button.setIcon(message?chat:info);
@@ -83,6 +119,5 @@ final class MapControls implements MapMenuFactory {
             });
             menu.addWidget(button);
         }
-        return menu;
     }
 }

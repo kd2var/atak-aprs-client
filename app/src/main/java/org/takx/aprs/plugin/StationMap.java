@@ -78,7 +78,7 @@ final class StationMap {
         Symbol s=symbol==null?new Symbol('/','>',null,'/'):symbol;
         var icon=icons.get(s);
         if(icon==null){
-            icon=new Icon.Builder().setImageUri(0,uri(bitmap(s))).setSize(32,32).setAnchor(16,16).build();
+            icon=new Icon.Builder().setImageUri(0,uri(bitmap(s))).setSize(36,36).setAnchor(18,18).build();
             icons.put(s,icon);
         }
         return icon;
@@ -91,6 +91,8 @@ final class StationMap {
             var marker=owned.get(id);
             if(marker==null){
                 marker=new Marker(id);
+                // Match ATAK MarkerImporter's initial priority without dispatching CoT.
+                marker.setZOrder(-101.0);
                 // ATAK styles b-m-p-s-m as a spot marker and replaces its bitmap.
                 marker.setType("kd2var-aprs-client");
                 marker.setAlwaysShowText(true);
@@ -134,7 +136,15 @@ final class StationMap {
     void removeMissing(Map<String,String> next){
         for(var uid:new ArrayList<>(owned.keySet()))if(!next.containsKey(uid)){
             var item=owned.remove(uid);
-            if(item!=null)item.removeFromGroup();
+            if(item==null)continue;
+            // ATAK clears crumbs on target removal, but the timer watches the trail itself.
+            var trail=item.getCrumbTrail();
+            if(trail!=null && trail.getTarget()==item){
+                trail.setTracking(false);
+                trail.removeFromGroup();
+                item.setCrumbTrail(null);
+            }
+            item.removeFromGroup();
         }
         rendered.clear();rendered.putAll(next);
     }
